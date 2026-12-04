@@ -60,6 +60,12 @@ Ogni modifica ha una **spiegazione in italiano** (locale, 0 token) di cosa fa e 
 ## Cosa viene analizzato (e cosa no)
 Solo i **commit del branch** (dal punto di stacco dal branch base) e le **modifiche locali non committate** («in pancia»: staged, unstaged e file nuovi, come voce `locale`, solo se sei sul branch analizzato). Il resto del codice non viene analizzato né inviato all'AI: viene solo *interrogato localmente* (`git grep`) per capire chi usa ciò che hai toccato; all'AI arriva soltanto il piccolo perimetro descritto qui sotto.
 
+## Quota in crediti (Copilot)
+Con Copilot il consumo reale è in **crediti**, non in token. In Configurazione → Quote scegli **«Unità della quota»**: *Crediti Copilot* (il preset Copilot la imposta da solo, con valori adatti: 6 chiamate, 1500 token per chiamata). In modalità crediti:
+- La quota è **mensile in crediti** (es. 1.900) più un tetto **per analisi**; i token servono solo a dimensionare ogni chiamata.
+- I crediti si ricavano dalle **unità AI riportate dall'SDK × un fattore di calibrazione** (default 1). Non è confermato che 1 unità = 1 credito: confronta il **contatore di GitHub** prima e dopo qualche analisi e regola il fattore. Puoi anche **allineare i crediti usati** al valore che leggi su GitHub (campo «Crediti usati nel mese»).
+- L'AI valuta **tutte** le modifiche: se non entrano in una chiamata ne parte un'altra (fino a «Chiamate max»), finché restano modifiche e crediti. A quota esaurita si ferma con un messaggio chiaro.
+
 ## Limiti di token: minimi e coerenza
 Il pannello **non accetta valori sotto il minimo** con cui l'AI riesce a partire (circa 300 token per analisi/chiamata con output 80; ≥300 per una spiegazione; output 40–190): il valore viene portato al minimo e segnalato, e il minimo è scritto accanto a ogni campo. La catena *mese ≥ analisi ≥ chiamata* resta coerente: **vince il campo che modifichi** (es. alzi «Max per chiamata» → «Max per analisi» si alza di conseguenza; abbassi «Max per analisi» → «Max per chiamata» si adegua), con un avviso che elenca cosa è cambiato.
 

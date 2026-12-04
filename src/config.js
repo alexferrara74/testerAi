@@ -23,6 +23,10 @@ export const DEFAULTS = {
     timeoutMs: 60000,
   },
   budget: {
+    unit: 'tokens',              // unita' della QUOTA: 'tokens' oppure 'credits' (crediti Copilot riportati dall'SDK). In 'credits' i token restano solo come dimensione delle chiamate
+    monthlyCredits: 1900,        // quota mensile in crediti (unit='credits')
+    perAnalysisCredits: 10,      // tetto di crediti per una singola analisi (unit='credits')
+    creditsPerUnit: 1,           // calibrazione: crediti GitHub per 1 unita' AI riportata dall'SDK (da verificare sul contatore GitHub)
     strategy: 'guided',          // guided = UNA chiamata compatta guidata dal documento | detailed = una chiamata per impatto + triage
     monthlyTokens: 2000,         // TETTO MENSILE aziendale totale (input+output, tutte le analisi)
     perAnalysisTokens: 500,      // quota massima spendibile da una singola analisi (poche centinaia)
@@ -68,6 +72,7 @@ export function loadConfig() {
   return c;
 }
 
+const numF = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n * 1e4) / 1e4)) : d; };
 const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
 
 // Minimi sotto i quali l'AI non riesce a partire: la configurazione NON puo' scendere sotto questi valori.
@@ -102,10 +107,13 @@ export function saveConfig(patch) {
   else if (changed('perAnalysisTokens')) { ctx = Math.min(ctx, per); mon = Math.max(mon, per); }
   else if (changed('monthlyTokens')) { per = Math.min(per, mon); ctx = Math.min(ctx, per); }
   else { per = Math.min(per, mon); ctx = Math.min(ctx, per); }
+  b.unit = b.unit === 'credits' ? 'credits' : 'tokens';
+  b.monthlyCredits = numF(b.monthlyCredits, 1, 1e7, 1900); b.perAnalysisCredits = numF(b.perAnalysisCredits, 0.01, b.monthlyCredits, 10); b.creditsPerUnit = numF(b.creditsPerUnit, 0.0001, 1000, 1);
+  if (b.unit === 'credits') ctx = num(b.maxContextTokens, minA, 200000, 600); // in crediti la dimensione della chiamata non e' legata alla quota in token
   b.maxOutputTokens = out; b.maxContextTokens = ctx; b.perAnalysisTokens = per; b.monthlyTokens = mon;
-  b.explainTokens = num(b.explainTokens, Math.min(LIMITS.explainMin, mon), mon, 400);
+  b.explainTokens = b.unit === 'credits' ? num(b.explainTokens, LIMITS.explainMin, 200000, 400) : num(b.explainTokens, Math.min(LIMITS.explainMin, mon), mon, 400);
   const NAMES = { monthlyTokens: 'Quota mensile', perAnalysisTokens: 'Max per analisi', maxContextTokens: 'Max per chiamata', maxOutputTokens: 'Output max', explainTokens: 'Max per spiegazione AI' };
-  for (const [k, label] of Object.entries(NAMES)) if (Number.isFinite(Number(req[k])) && Number(req[k]) !== b[k]) adjusted.push(`${label}: ${Math.round(Number(req[k]))} → ${b[k]} (${Number(req[k]) < b[k] ? (['perAnalysisTokens', 'monthlyTokens'].includes(k) && changed('maxContextTokens') || k === 'monthlyTokens' && changed('perAnalysisTokens') ? 'alzato per restare coerente con il campo modificato' : 'minimo consentito') : 'adeguato al campo modificato'})`);
+  for (const [k, label] of Object.entries(NAMES)) if (!(b.unit === 'credits' && ['monthlyTokens', 'perAnalysisTokens'].includes(k)) && Number.isFinite(Number(req[k])) && Number(req[k]) !== b[k]) adjusted.push(`${label}: ${Math.round(Number(req[k]))} → ${b[k]} (${Number(req[k]) < b[k] ? (['perAnalysisTokens', 'monthlyTokens'].includes(k) && changed('maxContextTokens') || k === 'monthlyTokens' && changed('perAnalysisTokens') ? 'alzato per restare coerente con il campo modificato' : 'minimo consentito') : 'adeguato al campo modificato'})`);
   b.maxCalls = num(b.maxCalls, 1, 50, 2);
   b.maxRounds = num(b.maxRounds, 0, 3, 1);
   b.docTokens = num(b.docTokens, 0, Math.floor(b.maxContextTokens / 2), 200);
@@ -115,5 +123,5 @@ export function saveConfig(patch) {
 }
 
 export function publicConfig(c = loadConfig()) {
-  return { ...c, limits: { minAnalysis: minAnalysis(c.budget.maxOutputTokens), minExplain: Math.min(LIMITS.explainMin, c.budget.monthlyTokens), minOutput: LIMITS.minOutput, maxOutput: LIMITS.maxOutput }, ai: { ...c.ai, apiKey: c.ai.apiKey ? '********' : '' } };
+  return { ...c, limits: { unit: c.budget.unit, minAnalysis: minAnalysis(c.budget.maxOutputTokens), minExplain: Math.min(LIMITS.explainMin, c.budget.monthlyTokens), minOutput: LIMITS.minOutput, maxOutput: LIMITS.maxOutput }, ai: { ...c.ai, apiKey: c.ai.apiKey ? '********' : '' } };
 }

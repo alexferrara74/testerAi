@@ -58,8 +58,11 @@ function parseReply(text) {
 }
 
 /* ---------- budget condiviso tra triage e revisione d'impatto ---------- */
-export const newUsage = (cfg) => ({ aiu: 0, calls: 0, cached: 0, estIn: 0, estOut: 0, in: 0, out: 0, spent: 0, monthlyLimit: cfg.budget.monthlyTokens, monthlyUsedBefore: readUsage().used });
-export const leftTokens = (cfg, u) => Math.min(cfg.budget.perAnalysisTokens - u.spent, remaining(cfg.budget.monthlyTokens));
+export const creditsMode = (cfg) => cfg.budget.unit === 'credits';
+export const newUsage = (cfg) => ({ credits: 0, creditsLimit: cfg.budget.monthlyCredits, creditsUsedBefore: readUsage().credits || 0, aiu: 0, calls: 0, cached: 0, estIn: 0, estOut: 0, in: 0, out: 0, spent: 0, monthlyLimit: cfg.budget.monthlyTokens, monthlyUsedBefore: readUsage().used });
+// In modalita' crediti la QUOTA e' in crediti: i token servono solo a dimensionare la singola chiamata.
+export const leftTokens = (cfg, u) => (creditsMode(cfg) ? cfg.budget.maxContextTokens : Math.min(cfg.budget.perAnalysisTokens - u.spent, remaining(cfg.budget.monthlyTokens)));
+export const creditsLeft = (cfg, u) => Math.min(cfg.budget.perAnalysisCredits - (u.credits || 0), cfg.budget.monthlyCredits - (readUsage().credits || 0));
 
 /** Crea la funzione di chiamata: redazione segreti, cache, tetti per analisi/mese, contabilita' reale. */
 function makeAsk(cfg, usage, system, parse, outTokens) {
@@ -70,14 +73,16 @@ function makeAsk(cfg, usage, system, parse, outTokens) {
     const c = loadCache();
     if (budget.cache && c[key]) { usage.cached++; return c[key]; }
     if (usage.calls >= budget.maxCalls) return null;
+    if (creditsMode(cfg) && creditsLeft(cfg, usage) <= 0) throw new Error(`Quota crediti esaurita: ${Math.round((readUsage().credits || 0) * 1e3) / 1e3}/${budget.monthlyCredits} questo mese, ${Math.round((usage.credits || 0) * 1e3) / 1e3}/${budget.perAnalysisCredits} in questa analisi.`);
     if (sysTokens + estimate(user) + maxOut > leftTokens(cfg, usage)) return null; // mai superare la quota
     usage.calls++; usage.estIn += sysTokens + estimate(user);
     const r = await callModel(ai, system, user, maxOut);
     const real = (r.tin || 0) + (r.tout || 0);
     const spent = real || (sysTokens + estimate(user) + estimate(r.text));
     usage.spent += spent; usage.estOut += estimate(r.text); usage.in += r.tin || 0; usage.out += r.tout || 0;
-    if (r.aiu) usage.aiu = (usage.aiu || 0) + r.aiu;
-    record(spent, note, r.aiu || 0);
+    const cr = (r.aiu || 0) * (budget.creditsPerUnit || 1); // crediti = unita' AI riportate dall'SDK x fattore di calibrazione
+    if (r.aiu) usage.aiu = (usage.aiu || 0) + r.aiu; usage.credits = (usage.credits || 0) + cr;
+    record(spent, note, r.aiu || 0, cr);
     const parsed = parse(r.text);
     if (budget.cache) { c[key] = parsed; saveCache(); }
     return parsed;
@@ -249,7 +254,7 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
   const room = () => Math.min(budget.maxContextTokens, leftTokens(cfg, usage)) - budget.maxOutputTokens - sysTokens - 8;
   if (room() < 90) {
     const pa = budget.perAnalysisTokens - usage.spent, rem = remaining(budget.monthlyTokens), need = minAnalysisTokens(cfg);
-    res.errors.push(rem < need ? `Quota mensile quasi esaurita: restano ${rem} token, ne servono almeno ~${need}.`
+    res.errors.push(creditsMode(cfg) ? `Il limite per chiamata (${budget.maxContextTokens} token) è troppo basso: servono almeno ~${need}. Alzalo in Configurazione → Quote («Max per chiamata»).` : rem < need ? `Quota mensile quasi esaurita: restano ${rem} token, ne servono almeno ~${need}.`
       : pa < need ? `Il limite per analisi (${pa} token) è troppo basso: servono almeno ~${need}. Alzalo in Configurazione → Quote token («Max per analisi»).`
       : `Il limite per chiamata (${budget.maxContextTokens} token) è troppo basso: servono almeno ~${need}. Alzalo in Configurazione → Quote token («Max per chiamata»).`);
     return res;
@@ -257,30 +262,37 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
   const ask = makeAsk(cfg, usage, SYSTEM_G, parseGuided);
   const r0 = room();
   const brf = docsOk ? briefText(brief, Math.min(budget.docTokens, Math.floor(r0 * 0.25))) : '';
-  const picked = docsOk ? pickRules(rules, changes, Math.min(budget.docTokens, Math.floor(r0 * 0.4))) : (changes.forEach((c) => { c.rules = []; }), []);
-  const head = (brf ? `BRIEF ${brf}\n` : '') + (picked.length ? 'RULES\n' + picked.map((r) => `${r.id} ${r.text}`).join('\n') + '\n' : '');
-  // Si sceglie per priorita' dentro il budget (prima/dopo e chiamanti solo se c'e' spazio).
-  const lines = []; let used = estimate(head) + 3;
-  for (const c of changes) {
-    const variants = metaOnly ? [changeLine(c, true, false)] : [changeLine(c, true, true, true), changeLine(c, true, true, false), changeLine(c, true, false)];
-    let picked = null;
-    for (const [vi, l] of variants.entries()) { const t = estimate(l) + 1; if (used + t <= r0) { picked = { l, t }; if (vi >= 1) c.caller = ''; if (vi >= 2) c.delta = ''; break; } }
-    if (!picked) continue; lines.push(picked.l); used += picked.t; res.sent.add(c.id);
+  // Piu' chiamate (entro maxCalls e la quota) finche' restano modifiche: ogni chiamata prende le piu' prioritarie che ci stanno.
+  let pending = [...changes]; const asks = []; const rulesUsed = new Map(); let batchNo = 0;
+  while (pending.length && usage.calls < budget.maxCalls) {
+    const picked = docsOk ? pickRules(rules, pending, Math.min(budget.docTokens, Math.floor(r0 * 0.4))) : (pending.forEach((c) => { c.rules = []; }), []);
+    const head = (brf ? `BRIEF ${brf}\n` : '') + (picked.length ? 'RULES\n' + picked.map((r) => `${r.id} ${r.text}`).join('\n') + '\n' : '');
+    const lines = [], batch = []; let used = estimate(head) + 3;
+    for (const c of pending) { // prima/dopo e chiamanti solo se c'e' spazio
+      const variants = metaOnly ? [changeLine(c, true, false)] : [changeLine(c, true, true, true), changeLine(c, true, true, false), changeLine(c, true, false)];
+      for (const [vi, l] of variants.entries()) { const t = estimate(l) + 1; if (used + t <= r0) { if (vi >= 1) c.caller = ''; if (vi >= 2) c.delta = ''; lines.push(l); batch.push(c); used += t; break; } }
+    }
+    if (!lines.length) { if (!batchNo) res.errors.push(changes.length ? 'Nessuna modifica entra nel budget di token' : 'Nessuna modifica non banale da valutare: l\'AI non è stata chiamata'); break; }
+    let p;
+    try { p = await ask(head + 'CHANGES\n' + lines.join('\n'), 'guided'); } catch (e) { res.errors.push(e.message); break; }
+    if (!p) { if (!batchNo) res.errors.push('Quota o limite chiamate raggiunto prima della chiamata'); break; }
+    batch.forEach((c) => res.sent.add(c.id)); for (const x of p.r) if (res.sent.has(x.id)) res.results.set(x.id, x);
+    for (const r of picked) if (batch.some((c) => c.rules.includes(r.id))) rulesUsed.set(r.id, r);
+    for (const id of p.ask) if (batch.some((c) => c.id === id)) asks.push(id);
+    pending = pending.filter((c) => !res.sent.has(c.id)); batchNo++;
   }
-  res.skipped = changes.length - res.sent.size; res.rulesUsed = picked.filter((r) => changes.some((c) => res.sent.has(c.id) && c.rules.includes(r.id)));
-  if (!lines.length) { res.errors.push(changes.length ? 'Nessuna modifica entra nel budget di token' : 'Nessuna modifica non banale da valutare: l\'AI non è stata chiamata'); return res; }
+  res.rulesUsed = [...rulesUsed.values()];
+  // approfondimenti chiesti dal modello (contesto chiuso: metodo + chiamanti), se restano chiamate e quota
   try {
-    let p = await ask(head + 'CHANGES\n' + lines.join('\n'), 'guided');
-    if (!p) { res.errors.push('Quota o limite chiamate raggiunto prima della chiamata'); res.sent.clear(); res.skipped = changes.length; return res; }
-    for (const x of p.r) if (res.sent.has(x.id)) res.results.set(x.id, x);
-    for (let round = 0; round < budget.maxRounds && p.ask.length && !metaOnly && usage.calls < budget.maxCalls; round++) {
-      const id = p.ask[0]; const c = changes.find((x) => x.id === id); if (!c || !res.sent.has(id) || !c.pack || room() < 120) break; // fuori perimetro: ignorata
-      const rl = picked.filter((r) => c.rules.includes(r.id)).map((r) => `${r.id} ${r.text}`).join('\n');
+    for (let round = 0; round < budget.maxRounds && asks.length && !metaOnly && usage.calls < budget.maxCalls; round++) {
+      const id = asks.shift(); const c = changes.find((x) => x.id === id); if (!c || !res.sent.has(id) || !c.pack || room() < 120) continue; // fuori perimetro: ignorata
+      const rl = res.rulesUsed.filter((r) => c.rules.includes(r.id)).map((r) => `${r.id} ${r.text}`).join('\n');
       const text = (rl ? 'RULES\n' + rl + '\n' : '') + 'CTX\n' + (await ctx.render(c.pack, Math.max(60, room() - estimate(rl) - estimate(changeLine(c)) - 12))) + '\nCHANGES\n' + changeLine(c);
       const p2 = await ask(text, 'guided-ask'); res.rounds++; if (!p2) break;
-      res.results.delete(id); const x = p2.r.find((y) => y.id === id); if (x) res.results.set(id, x); else res.results.set(id, { id, v: 'ok', why: '' }); p = p2;
+      res.results.delete(id); const x = p2.r.find((y) => y.id === id); if (x) res.results.set(id, x); else res.results.set(id, { id, v: 'ok', why: '' });
     }
   } catch (e) { res.errors.push(e.message); }
+  res.skipped = changes.length - res.sent.size;
   return res;
 }
 
@@ -295,7 +307,7 @@ function parseExplain(text) {
 export async function explainChange(cfg, it, { brief = '', rules = [] } = {}) {
   // Azione a richiesta, separata dall'analisi: NON usa il tetto "per analisi". Limite = budget.explainTokens
   // (configurabile dal pannello) entro la quota MENSILE residua.
-  const monthly = remaining(cfg.budget.monthlyTokens);
+  const monthly = creditsMode(cfg) ? Infinity : remaining(cfg.budget.monthlyTokens);
   const cap = Math.min(cfg.budget.explainTokens, monthly);
   const ecfg = { ...cfg, budget: { ...cfg.budget, perAnalysisTokens: cap, maxContextTokens: cap, maxCalls: 1 } };
   const usage = newUsage(ecfg); const out = Math.min(Math.max(cfg.budget.maxOutputTokens, 110), Math.floor(cap / 2));

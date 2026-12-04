@@ -578,3 +578,43 @@ test('anomalie nel nuovo codice: operatori sbagliati (& vs &&), null pointer, ec
   assert.ok(rep.findings.filter((f) => f.rule === 'LOGIC-NULL-DEREF').length >= 2, 'find().x e getElementById().x');
   assert.ok(rep.findings.filter((f) => ['LOGIC-BITWISE-COND', 'LOGIC-LOGICAL-MASK', 'LOGIC-NULL-DEREF', 'LOGIC-UNHANDLED'].includes(f.rule)).every((f) => ['error', 'warning'].includes(f.level)));
 });
+
+test('quota in CREDITI (Copilot): tetto in crediti, token solo come dimensione, chiamate multiple per coprire tutte le modifiche, calibrazione e allineamento contatore', async () => {
+  const { setSdkLoader, stopCopilot } = await import('../src/copilot.js'); const { loadConfig } = await import('../src/config.js'); const { readUsage, setUsed } = await import('../src/usage.js');
+  // repo con 6 funzioni nuove
+  const r12 = path.join(tmp, 'repo12'); fs.mkdirSync(r12);
+  const h = (...a) => execFileSync('git', a, { cwd: r12, stdio: 'pipe' }).toString();
+  h('init', '-q', '-b', 'main'); h('config', 'user.email', 't@t'); h('config', 'user.name', 't');
+  fs.writeFileSync(path.join(r12, 'base.js'), 'export const k = 1;\n'); h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
+  for (let i = 1; i <= 6; i++) fs.writeFileSync(path.join(r12, `f${i}.js`), `export function handler${i}(user) {\n  const value = user.items.map((x) => x.price * ${i});\n  return value.reduce((a, b) => a + b, 0);\n}\n`);
+  h('add', '.'); h('commit', '-qm', 'six handlers');
+  const prompts = []; const aiuPerCall = 0.25;
+  class FakeHandler { async sendRequest() { return new Response('{}'); } }
+  class FakeClient { constructor() {} async start() {} async stop() {} async forceStop() {}
+    async createSession() { const hs = []; return { on: (x) => hs.push(x), sendAndWait: async (m) => { prompts.push(m.prompt); hs.forEach((x) => x({ type: 'assistant.usage', data: { inputTokens: 400, outputTokens: 20, copilotUsage: { totalNanoAiu: aiuPerCall * 1e9 } } })); return { data: { content: '{"r":[],"ask":[]}' } }; }, disconnect: async () => {} }; } }
+  setSdkLoader(async () => ({ CopilotClient: FakeClient, CopilotRequestHandler: FakeHandler, RuntimeConnection: { forInProcess: (o) => o } }));
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
+  saveConfig({ ai: { enabled: true, provider: 'copilot', model: 'gpt-4o', apiKey: 'github_pat_x' }, budget: { unit: 'credits', monthlyCredits: 1900, perAnalysisCredits: 10, creditsPerUnit: 2, strategy: 'guided', cache: false, maxContextTokens: 330, maxOutputTokens: 80, maxCalls: 6, docTokens: 200 }, privacy: { offline: false, sendCode: true, sendDocs: true } });
+  const cfg = loadConfig(); assert.equal(cfg.budget.unit, 'credits'); assert.equal(cfg.budget.maxContextTokens, 330, 'in crediti il contesto non e legato alla quota in token');
+  const rep = await analyze({ repo: r12, branch: 'feat', base: 'main', useAI: true, note: 'Aggiungere sei handler per i prezzi.' });
+  // più chiamate: ogni chiamata ne prende quante ne stanno, finché restano modifiche
+  assert.ok(prompts.length >= 2 && prompts.length <= 6, 'chiamate multiple: ' + prompts.length);
+  assert.equal(rep.ai.guided.sent, rep.ai.guided.changes, 'tutte le modifiche valutate: ' + JSON.stringify(rep.ai.guided));
+  // crediti = unita' AI x fattore (2), contati nel registro
+  const expected = prompts.length * aiuPerCall * 2; assert.ok(Math.abs(rep.ai.credits - expected) < 1e-6, `${rep.ai.credits} vs ${expected}`);
+  assert.ok(Math.abs(readUsage().credits - expected) < 1e-6);
+  // allineamento al contatore GitHub
+  setUsed(undefined, 13); assert.equal(readUsage().credits, 13);
+  // tetto per analisi in crediti: si ferma con un messaggio chiaro
+  saveConfig({ budget: { perAnalysisCredits: 0.5 } }); setUsed(0, 13);
+  prompts.length = 0; const rep2 = await analyze({ repo: r12, branch: 'feat', base: 'main', useAI: true, note: 'x' });
+  assert.ok(prompts.length >= 1 && prompts.length <= 2 && rep2.ai.credits <= 1.0 + 1e-6, `crediti ${rep2.ai.credits} chiamate ${prompts.length}`);
+  assert.ok(rep2.ai.errors.some((e) => /Quota crediti esaurita/.test(e)) || rep2.ai.guided.sent < rep2.ai.guided.changes);
+  // quota mensile in crediti esaurita
+  saveConfig({ budget: { perAnalysisCredits: 10 } }); setUsed(undefined, 1900);
+  prompts.length = 0; const rep3 = await analyze({ repo: r12, branch: 'feat', base: 'main', useAI: true, note: 'x' });
+  assert.equal(prompts.length, 0); assert.ok(rep3.ai.errors.concat([rep3.ai.note]).some((e) => /Quota crediti esaurita/.test(e)), JSON.stringify(rep3.ai.errors));
+  // tornando ai token i limiti in token valgono di nuovo
+  saveConfig({ budget: { unit: 'tokens' } }); assert.equal(loadConfig().budget.unit, 'tokens');
+  setSdkLoader(async () => { throw new Error('x'); }); await stopCopilot(); saveConfig({ ai: { enabled: false } });
+});

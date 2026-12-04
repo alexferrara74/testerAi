@@ -16,12 +16,18 @@ function view(v) {
 }
 document.querySelectorAll('.nav[data-v]').forEach((b) => b.onclick = () => { if (b.dataset.v === 'rep') { $('rep').innerHTML = ''; } view(b.dataset.v); });
 
+let UNIT = 'tokens';
 async function quota() {
-  try { const u = await api('/api/usage'); const p = Math.min(100, u.used / u.limit * 100);
+  try { const u = await api('/api/usage'); UNIT = u.unit || 'tokens'; const cr = UNIT === 'credits';
+    const used = cr ? u.credits.used : u.used, lim = cr ? u.credits.limit : u.limit, rem = cr ? u.credits.remaining : u.remaining, f = (x) => Math.round(x * 1000) / 1000;
+    const p = Math.min(100, used / lim * 100);
     $('gMonth').textContent = u.month; $('gBar').style.width = p + '%'; $('gBar').style.background = p > 85 ? 'var(--crit)' : p > 60 ? 'var(--high)' : '';
-    $('gTxt').textContent = `${u.used} / ${u.limit} usati · ${u.remaining} residui${u.aiu ? ` · Copilot: ${u.aiu} unità AI` : ''}`; $('aiHint').textContent = `Residuo mese: ${u.remaining} token. Senza AI il costo è 0.`;
-    if ($('quota')) $('quota').textContent = `${u.used}/${u.limit}`; if ($('u_used')) $('u_used').value = u.used; } catch {}
+    $('gTxt').textContent = cr ? `${f(used)} / ${lim} crediti · ${f(rem)} residui · ${u.used} token` : `${u.used} / ${u.limit} token usati · ${u.remaining} residui${u.aiu ? ` · Copilot: ${f(u.aiu)} unità AI` : ''}`;
+    $('aiHint').textContent = cr ? `Residuo mese: ${f(rem)} crediti. Senza AI il costo è 0.` : `Residuo mese: ${u.remaining} token. Senza AI il costo è 0.`;
+    if ($('quota')) $('quota').textContent = cr ? `${f(used)}/${lim} crediti` : `${u.used}/${u.limit}`; if ($('u_used')) { $('u_used').value = u.used; $('u_credits').value = f(u.credits.used); }
+    applyUnit(); } catch {}
 }
+function applyUnit() { const cr = ($('b_unit') ? $('b_unit').value : UNIT) === 'credits'; document.querySelectorAll('.tk').forEach((e) => e.classList.toggle('hide', cr)); document.querySelectorAll('.cr').forEach((e) => e.classList.toggle('hide', !cr)); }
 quota();
 async function privacy() {
   try { const p = await api('/api/privacy'); const d = p.destinations;
@@ -162,7 +168,7 @@ function pOv() {
   <div class="grid g3">
    <div class="card"><h3>Per categoria</h3>${Object.entries(CATS).map(([k, n]) => `<div class="row" style="margin:6px 0"><span class="grow">${n}</span><b>${catN[k] || 0}</b></div>`).join('')}</div>
    <div class="card"><h3>Commit più rischiosi</h3>${topC.length ? topC.map((c) => `<div style="margin:6px 0"><span class="mono">${c.short}</span> ${esc(c.subject)} <span class="tag ${c.analysis.risk >= 8 ? 'critical' : c.analysis.risk >= 4 ? 'high' : 'medium'}">${c.analysis.risk}</span></div>`).join('') : '<div class="hint">Nessun commit a rischio 👍</div>'}</div>
-   <div class="card"><h3>Token AI</h3>${r.ai.used ? `<b style="font-size:24px">${r.ai.spent}</b> <span class="hint">token · mese ${r.ai.monthlyUsedBefore + r.ai.spent}/${r.ai.monthlyLimit}${r.ai.aiu ? ` · <b>${r.ai.aiu}</b> unità AI Copilot` : ''}</span><div class="hint">${r.ai.calls} chiamate (${r.ai.cached} da cache) · ${r.ai.skipped} elementi non inviati${r.ai.guided ? ` · analisi guidata: ${r.ai.guided.sent}/${r.ai.guided.changes} modifiche, ${r.ai.guided.rulesUsed.length}/${r.ai.guided.rulesTotal} regole usate${r.ai.guided.brief ? ', note incluse' : ''}` : ''}${r.ai.impactReviewed ? ` · ${r.ai.impactReviewed} impatti valutati a contesto chiuso` : ''}</div>${r.ai.errors.length ? `<div class="hint" style="color:var(--high)">⚠ ${esc(r.ai.errors.join('; '))}</div>` : ''}` : `<b style="font-size:24px">0</b> <div class="hint">${esc(r.ai.note || 'AI non usata')}</div>`}</div>
+   <div class="card"><h3>Token AI</h3>${r.ai.used ? `<b style="font-size:24px">${r.ai.spent}</b> <span class="hint">token${r.ai.unit === 'credits' || r.ai.credits ? ` · <b>${Math.round((r.ai.credits || 0) * 1000) / 1000}</b> crediti (mese ${Math.round(((r.ai.creditsUsedBefore || 0) + (r.ai.credits || 0)) * 1000) / 1000}/${r.ai.creditsLimit})` : ` · mese ${r.ai.monthlyUsedBefore + r.ai.spent}/${r.ai.monthlyLimit}`}${r.ai.aiu ? ` · ${r.ai.aiu} unità AI` : ''}</span><div class="hint">${r.ai.calls} chiamate (${r.ai.cached} da cache) · ${r.ai.skipped} elementi non inviati${r.ai.guided ? ` · analisi guidata: ${r.ai.guided.sent}/${r.ai.guided.changes} modifiche, ${r.ai.guided.rulesUsed.length}/${r.ai.guided.rulesTotal} regole usate${r.ai.guided.brief ? ', note incluse' : ''}` : ''}${r.ai.impactReviewed ? ` · ${r.ai.impactReviewed} impatti valutati a contesto chiuso` : ''}</div>${r.ai.errors.length ? `<div class="hint" style="color:var(--high)">⚠ ${esc(r.ai.errors.join('; '))}</div>` : ''}` : `<b style="font-size:24px">0</b> <div class="hint">${esc(r.ai.note || 'AI non usata')}</div>`}</div>
   </div>
   <div class="card"><h3>Checklist · ${pr.length ? `${pr.length - done} problemi da risolvere` : 'nessun problema'}</h3><div class="row">${pr.map((c) => `<span class="ico ${c.status}" title="${esc(c.title)}">${ICON[c.status]}</span>`).join('') || '<span class="hint">Tutti i controlli sono superati 🎉</span>'}</div></div>`;
 }
@@ -299,7 +305,7 @@ async function providerUi() {
   if (cop) { try { const st = await api('/api/copilot/status'); $('c_sdk').innerHTML = st.installed ? `✔ SDK Copilot installato (v${esc(st.version)}). Accesso: solo il token qui sopra.` : `<div style="color:var(--high)">⚠ ${esc(st.error)}</div><div>${esc(st.hint || '')}</div><div class="mono">Node ${esc(st.node)} · progetto: ${esc(st.root)}</div><details><summary class="hint">Percorsi controllati (${(st.attempts || []).length})</summary>${(st.attempts || []).map((a) => `<div class="mono hint">${a.found ? '✔' : '✕'} ${esc(a.where)}${a.version ? ' · v' + esc(a.version) : ''}${a.error ? ' · ' + esc(a.error) : ''}</div>`).join('')}</details>`; } catch {} }
 }
 $('c_provider').onchange = providerUi;
-$('c_preset').onchange = () => { const p = PRESETS[$('c_preset').value]; if (!p) return; for (const [k, v] of Object.entries(p.v)) $('c_' + k).value = v; manualModel('Inserisci le credenziali e premi «Carica modelli»'); providerUi(); $('c_presetHint').textContent = p.h; $('c_enabled').checked = true; };
+$('c_preset').onchange = () => { const p = PRESETS[$('c_preset').value]; if (!p) return; for (const [k, v] of Object.entries(p.v)) $('c_' + k).value = v; manualModel('Inserisci le credenziali e premi «Carica modelli»'); providerUi(); if ($('c_preset').value === 'copilot') { $('b_unit').value = 'credits'; $('b_maxCalls').value = 6; $('b_maxContextTokens').value = 1500; $('b_docTokens').value = 300; applyUnit(); toast('Copilot: quota impostata in crediti — ricordati di salvare'); } $('c_presetHint').textContent = p.h; $('c_enabled').checked = true; };
 /* ----- elenco modelli dal provider: si sceglie, non si digita ----- */
 const modelValue = () => ($('c_modelSel').classList.contains('hide') ? $('c_model').value : $('c_modelSel').value);
 function showModels(list, current) {
@@ -330,19 +336,19 @@ function applyLimits(l) {
 }
 const clampField = (id, key) => { const el = $(id); if (!el || !LIM || el.value === '') return; const v = +el.value, lo = +el.min, hi = el.max ? +el.max : Infinity; const c = Math.min(hi, Math.max(lo, v)); if (c !== v) { el.value = c; toast(`Valore portato al ${v < lo ? 'minimo' : 'massimo'} consentito: ${c}`); } };
 ['b_monthlyTokens', 'b_perAnalysisTokens', 'b_maxContextTokens', 'b_explainTokens', 'b_maxOutputTokens'].forEach((id) => { const el = $(id); if (el) el.addEventListener('change', () => clampField(id)); });
-const AIF = ['provider', 'baseUrl', 'model', 'apiKey', 'authHeader', 'authScheme', 'apiVersion', 'timeoutMs'], BF = ['strategy', 'monthlyTokens', 'perAnalysisTokens', 'maxContextTokens', 'explainTokens', 'maxOutputTokens', 'maxCalls', 'maxRounds', 'docTokens'];
+const AIF = ['provider', 'baseUrl', 'model', 'apiKey', 'authHeader', 'authScheme', 'apiVersion', 'timeoutMs'], BF = ['strategy', 'unit', 'monthlyCredits', 'perAnalysisCredits', 'creditsPerUnit', 'monthlyTokens', 'perAnalysisTokens', 'maxContextTokens', 'explainTokens', 'maxOutputTokens', 'maxCalls', 'maxRounds', 'docTokens'];
 async function loadCfg() {
   quota(); privacy(); const c = await api('/api/config'); manualModel('');
   $('p_offline').checked = c.privacy.offline; $('p_sendDocs').checked = c.privacy.sendDocs; $('p_sendCode').checked = c.privacy.sendCode; $('p_redact').checked = c.privacy.redactSecrets; $('p_http').checked = c.privacy.allowHttp; $('p_proxy').value = c.privacy.proxyUrl || ''; $('p_ca').value = c.privacy.caFile || '';
   AIF.forEach((k) => $('c_' + k).value = c.ai[k] ?? ''); $('c_extraHeaders').value = JSON.stringify(c.ai.extraHeaders || {}); $('c_enabled').checked = c.ai.enabled;
-  BF.forEach((k) => $('b_' + k).value = c.budget[k]); $('b_cache').checked = c.budget.cache; applyLimits(c.limits);
+  BF.forEach((k) => $('b_' + k).value = c.budget[k]); $('b_cache').checked = c.budget.cache; applyLimits(c.limits); applyUnit();
   providerUi(); if (c.ai.enabled && (c.ai.apiKey || c.ai.provider === 'ollama')) loadModels(true);
   $('a_maxCommits').value = c.analysis.maxCommits; $('a_wt').checked = c.analysis.includeWorktree; $('a_impOn').checked = c.analysis.impact.enabled; $('a_impCallees').checked = c.analysis.impact.callees; $('a_impDepth').value = c.analysis.impact.maxDepth; $('a_maxReview').value = c.analysis.maxReviewItems; $('a_cveOn').checked = c.analysis.cve.enabled; $('a_osvUrl').value = c.analysis.cve.osvUrl; $('a_cacheHours').value = c.analysis.cve.cacheHours;
 }
 $('save').onclick = async () => {
   try {
     const ai = { enabled: $('c_enabled').checked, extraHeaders: $('c_extraHeaders').value || '{}' }; AIF.forEach((k) => ai[k] = $('c_' + k).value); ai.model = modelValue(); ai.timeoutMs = +ai.timeoutMs || 60000;
-    const budget = { cache: $('b_cache').checked }; BF.forEach((k) => budget[k] = k === 'strategy' ? $('b_strategy').value : +$('b_' + k).value);
+    const budget = { cache: $('b_cache').checked }; BF.forEach((k) => budget[k] = k === 'strategy' || k === 'unit' ? $('b_' + k).value : +$('b_' + k).value);
     const saved = await post('/api/config', { ai, budget, privacy: { offline: $('p_offline').checked, sendDocs: $('p_sendDocs').checked, sendCode: $('p_sendCode').checked, redactSecrets: $('p_redact').checked, allowHttp: $('p_http').checked, proxyUrl: $('p_proxy').value, caFile: $('p_ca').value }, analysis: { includeWorktree: $('a_wt').checked, impact: { enabled: $('a_impOn').checked, callees: $('a_impCallees').checked, maxDepth: +$('a_impDepth').value }, maxCommits: +$('a_maxCommits').value, maxReviewItems: +$('a_maxReview').value, cve: { enabled: $('a_cveOn').checked, osvUrl: $('a_osvUrl').value, cacheHours: +$('a_cacheHours').value } } }, 'PUT');
     $('cmsg').textContent = saved.adjusted?.length ? 'Valori corretti: ' + saved.adjusted.join(' · ') : ''; toast(saved.adjusted?.length ? '⚠ Alcuni valori sono stati portati nei limiti consentiti' : '✔ Configurazione salvata'); loadCfg(); privacy();
   } catch (e) { toast('❌ ' + e.message); }
@@ -356,5 +362,6 @@ $('test').onclick = async () => {
     if (r.ok) toast('✔ Connessione ok'); quota(); privacy();
   } catch (e) { $('cmsg').textContent = ''; toast('❌ ' + e.message); }
 };
-$('u_set').onclick = async () => { await post('/api/usage', { used: +$('u_used').value }, 'PUT'); quota(); toast('Consumo aggiornato'); };
-$('u_reset').onclick = async () => { await post('/api/usage', { used: 0 }, 'PUT'); quota(); toast('Consumo azzerato'); };
+$('b_unit').onchange = applyUnit;
+$('u_set').onclick = async () => { await post('/api/usage', { used: +$('u_used').value, credits: +$('u_credits').value }, 'PUT'); quota(); toast('Consumo aggiornato'); };
+$('u_reset').onclick = async () => { await post('/api/usage', { used: 0, credits: 0 }, 'PUT'); quota(); toast('Consumo azzerato'); };
