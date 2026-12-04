@@ -397,6 +397,12 @@ test('analisi guidata dal documento: UNA chiamata compatta, solo regole pertinen
   saveConfig({ privacy: { sendCode: true } }); srv.close();
 });
 
+test('SDK Copilot: versioni di Node supportate', async () => {
+  const { nodeSupported } = await import('../src/copilot.js');
+  for (const v of ['18.20.8', '20.18.0', '21.7.0', '22.11.0']) assert.equal(nodeSupported(v), false, v);
+  for (const v of ['20.19.0', '20.20.1', '22.12.0', '22.23.5', '24.0.0']) assert.equal(nodeSupported(v), true, v);
+});
+
 test('SDK Copilot: trovato anche se espone solo ESM, in cartelle superiori; errori e tentativi leggibili', async () => {
   const { loadFromDirs, entryOf, sdkStatus, setSdkLoader } = await import('../src/copilot.js');
   const proj = path.join(tmp, 'sdkproj'); const nm = path.join(proj, 'node_modules'); const pkg = path.join(nm, '@microsoft', 'copilot-sdk');

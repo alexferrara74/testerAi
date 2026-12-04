@@ -56,6 +56,7 @@ async function defaultLoader() {
   if (m) return m;
   throw Object.assign(new Error('SDK non trovato'), { code: 'SDK_NOT_FOUND', attempts });
 }
+export const nodeSupported = (v = process.versions.node) => { const [M, m] = String(v).split('.').map(Number); return (M === 20 && m >= 19) || (M === 22 && m >= 12) || M > 22; };
 let loader = defaultLoader;
 let sdkMod = null;
 export const setSdkLoader = (fn) => { loader = fn || defaultLoader; sdkMod = null; client = null; clientKey = ''; }; // solo per test
@@ -63,11 +64,15 @@ const platformPkgs = () => { try { return fs.readdirSync(path.join(ROOT, 'node_m
 async function sdk() {
   if (sdkMod) return sdkMod;
   try { sdkMod = await loader(); return sdkMod; } catch (e) {
+    if (e.code === 'SDK_NOT_FOUND' && !nodeSupported()) {
+      const err = new Error(`Node ${process.versions.node} non è supportato dall'SDK Copilot (serve Node ≥ 20.19 oppure ≥ 22.12). Con Node ${process.versions.node.split('.')[0]} npm salta l'SDK senza errori, per questo non è in node_modules.`);
+      err.hint = 'Aggiorna Node (es. con nvm: nvm install 22 && nvm use 22), poi nella cartella del progetto esegui: npm install, quindi npm run doctor e riavvia il servizio.'; err.code = 'SDK_NODE_UNSUPPORTED'; err.attempts = e.attempts || lastAttempts; throw err;
+    }
     if (e.code === 'SDK_NOT_FOUND') {
       const err = new Error(`SDK Copilot non trovato. Esegui nella cartella del progetto (${ROOT}): npm install @microsoft/copilot-sdk — poi riavvia.`);
       err.hint = 'Il servizio lo cerca in node_modules del progetto (e delle cartelle superiori), della cartella da cui lo avvii e nelle installazioni globali di npm. Vedi i tentativi qui sotto.'; err.code = e.code; err.attempts = e.attempts || lastAttempts; throw err;
     }
-    const nodeOk = (() => { const [M, m] = process.versions.node.split('.').map(Number); return (M === 20 && m >= 19) || (M === 22 && m >= 12) || M > 22; })();
+    const nodeOk = nodeSupported();
     const err = new Error(`SDK Copilot installato ma non si carica: ${String(e.message).slice(0, 300)}`);
     err.hint = [!nodeOk ? `Node ${process.versions.node} non è supportato: serve ≥ 20.19 o ≥ 22.12.` : '', `Pacchetto nativo per ${process.platform}-${process.arch}: ${platformPkgs().length ? platformPkgs().join(', ') : 'NESSUNO installato (npm ha saltato le dipendenze opzionali: reinstalla senza --omit=optional / --no-optional)'}.`, 'Un antivirus può bloccare il runtime nativo.'].filter(Boolean).join(' ');
     err.code = e.code || 'SDK_LOAD_FAILED'; err.cause = e; err.attempts = e.attempts || lastAttempts; throw err;
