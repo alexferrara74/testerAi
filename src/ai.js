@@ -6,7 +6,7 @@ import { estimate, fit } from './tokens.js';
 import { remaining, record, readUsage } from './usage.js';
 import { guardedFetch, redact } from './privacy.js';
 import { loadConfig } from './config.js';
-import { pickRules, briefText } from './docs.js';
+import { pickRules, briefText, words as wordsOf } from './docs.js';
 import { copilotChat, copilotModels, sdkStatus, checkToken } from './copilot.js';
 
 /* ---------------- Provider layer ---------------- */
@@ -62,17 +62,17 @@ export const newUsage = (cfg) => ({ calls: 0, cached: 0, estIn: 0, estOut: 0, in
 export const leftTokens = (cfg, u) => Math.min(cfg.budget.perAnalysisTokens - u.spent, remaining(cfg.budget.monthlyTokens));
 
 /** Crea la funzione di chiamata: redazione segreti, cache, tetti per analisi/mese, contabilita' reale. */
-function makeAsk(cfg, usage, system, parse) {
-  const { ai, budget } = cfg; const sysTokens = estimate(system);
+function makeAsk(cfg, usage, system, parse, outTokens) {
+  const { ai, budget } = cfg; const sysTokens = estimate(system); const maxOut = outTokens || budget.maxOutputTokens;
   return async (user, note) => {
     if (cfg.privacy.redactSecrets) user = redact(user); // ultima barriera: nulla di sensibile esce
     const key = crypto.createHash('sha1').update(`${ai.provider}|${ai.model}|${system}|${user}`).digest('hex');
     const c = loadCache();
     if (budget.cache && c[key]) { usage.cached++; return c[key]; }
     if (usage.calls >= budget.maxCalls) return null;
-    if (sysTokens + estimate(user) + budget.maxOutputTokens > leftTokens(cfg, usage)) return null; // mai superare la quota
+    if (sysTokens + estimate(user) + maxOut > leftTokens(cfg, usage)) return null; // mai superare la quota
     usage.calls++; usage.estIn += sysTokens + estimate(user);
-    const r = await callModel(ai, system, user, budget.maxOutputTokens);
+    const r = await callModel(ai, system, user, maxOut);
     const real = (r.tin || 0) + (r.tout || 0);
     const spent = real || (sysTokens + estimate(user) + estimate(r.text));
     usage.spent += spent; usage.estOut += estimate(r.text); usage.in += r.tin || 0; usage.out += r.tout || 0;
@@ -229,7 +229,7 @@ export async function listModels(ai) {
  * con percorso fino all'endpoint). L'AI elenca solo cio' che NON e' ok. Un solo follow-up opzionale su UNA modifica
  * gia' inviata (contesto chiuso: pacchetto della funzione). Nulla fuori da questo perimetro.
  * ============================================================================ */
-const SYSTEM_G = 'Review code CHANGES against BRIEF and RULES (ids Rn). JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
+const SYSTEM_G = 'Review code CHANGES (id|kind N=new code M=existing code modified D=deleted|where|tags|path=>endpoint|rules|delta -before +after) against BRIEF and RULES (ids Rn). N: look for bugs and errors; M: look for regressions versus the before. JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
 function parseGuided(text) {
   const m = text.match(/\{[\s\S]*\}/); const e = { r: [], ask: [] }; if (!m) return e;
   try {
@@ -237,7 +237,7 @@ function parseGuided(text) {
     return { r: arr(j.r ?? j.results).map((x) => (Array.isArray(x) ? { id: String(x[0]), v: String(x[1] || 'unsure'), why: String(x[2] || '').slice(0, 200) } : { id: String(x.id), v: String(x.v || 'unsure'), why: String(x.why || '').slice(0, 200) })).filter((x) => ['risk', 'viol', 'unsure'].includes(x.v)), ask: arr(j.ask ?? j.a).map(String).slice(0, 1) };
   } catch { return e; }
 }
-export const changeLine = (c, withRules = true) => `${c.id}|${c.where}|${c.tags.join(',')}|${c.route || '-'}${withRules && c.rules?.length ? '|' + c.rules.join(',') : ''}`;
+export const changeLine = (c, withRules = true, withDelta = true) => `${c.id}|${c.k || 'M'}|${c.where}|${c.tags.join(',')}|${c.route || '-'}${withRules && c.rules?.length ? '|' + c.rules.join(',') : ''}${withDelta && c.delta ? '|' + c.delta : ''}`;
 
 /** rules: tutte le regole del documento; brief: testo del box; changes ordinate per priorita'. */
 export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
@@ -251,7 +251,9 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
   const picked = docsOk ? pickRules(rules, changes, Math.min(budget.docTokens, Math.floor(r0 * 0.4))) : (changes.forEach((c) => { c.rules = []; }), []);
   const head = (brf ? `BRIEF ${brf}\n` : '') + (picked.length ? 'RULES\n' + picked.map((r) => `${r.id} ${r.text}`).join('\n') + '\n' : '');
   const lines = []; let used = estimate(head) + 3;
-  for (const c of changes) { const l = changeLine(c); const t = estimate(l) + 1; if (used + t > r0) continue; lines.push(l); res.sent.add(c.id); used += t; }
+  for (const c of changes) { // prima/dopo (delta) solo se c'e' budget e il codice puo' uscire; altrimenti la riga compatta
+    let l = changeLine(c, true, !metaOnly), t = estimate(l) + 1; if (used + t > r0) { l = changeLine(c, true, false); t = estimate(l) + 1; c.delta = ''; }
+    if (used + t > r0) continue; lines.push(l); res.sent.add(c.id); used += t; }
   res.skipped = changes.length - res.sent.size; res.rulesUsed = picked.filter((r) => changes.some((c) => res.sent.has(c.id) && c.rules.includes(r.id)));
   if (!lines.length) { res.errors.push('Nessuna modifica entra nel budget'); return res; }
   try {
@@ -267,4 +269,30 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
     }
   } catch (e) { res.errors.push(e.message); }
   return res;
+}
+
+/* ============================================================================
+ * SPIEGAZIONE su richiesta dell'utente (una sola modifica, contesto chiuso: prima/dopo/righe cambiate).
+ * ============================================================================ */
+const SYSTEM_E = 'Explain a code change to a reviewer, using ONLY the given BEFORE/AFTER/CHANGED lines and RULES. JSON only: {"does":"max 25 words IT: what the NEW code does","delta":"max 25 words IT: how behavior differs from BEFORE (or: nuovo codice)","risk":"max 15 words IT or empty string"}';
+function parseExplain(text) {
+  const m = text.match(/\{[\s\S]*\}/); const e = { does: '', delta: '', risk: '' }; if (!m) return e;
+  try { const j = JSON.parse(m[0]); return { does: String(j.does || '').slice(0, 300), delta: String(j.delta || '').slice(0, 300), risk: String(j.risk || '').slice(0, 200) }; } catch { return e; }
+}
+export async function explainChange(cfg, it, { brief = '', rules = [] } = {}) {
+  const usage = newUsage(cfg); const budget = cfg.budget; const out = Math.min(Math.max(budget.maxOutputTokens, 110), Math.floor(budget.maxContextTokens / 2));
+  const ask = makeAsk(cfg, usage, SYSTEM_E, parseExplain, out);
+  const room = Math.min(budget.maxContextTokens, leftTokens(cfg, usage)) - out - estimate(SYSTEM_E) - 8;
+  if (room < 90) throw new Error(`Quota token troppo bassa per la spiegazione (residuo mese: ${remaining(budget.monthlyTokens)})`);
+  const chg = { id: 'X', where: it.fn || it.file, tags: it.tags.map((t) => t.id), route: '', idents: wordsOf(it.lines.map((l) => l.t).join(' ') + ' ' + (it.fn || '')) };
+  const picked = cfg.privacy.sendDocs !== false ? pickRules(rules.map((r) => ({ ...r, kw: r.kw || [] })), [chg], Math.floor(room * 0.3)) : [];
+  const parts = [`FN ${it.kind === 'new' || it.kind === 'new-file' ? 'NEW' : it.kind === 'removed' ? 'DELETED' : 'MODIFIED'} ${it.fn || it.file} @${String(it.file).split('/').pop()}`];
+  if (brief && cfg.privacy.sendDocs !== false) parts.push('BRIEF ' + briefText(brief, Math.floor(room * 0.2)));
+  if (picked.length) parts.push('RULES\n' + picked.map((r) => `${r.id} ${r.text}`).join('\n'));
+  parts.push('CHANGED\n' + it.lines.slice(0, 16).map((l) => `${l.k}${l.t.trim().slice(0, 120)}`).join('\n'));
+  if (it.before?.length) parts.push('BEFORE\n' + it.before.slice(0, 18).join('\n'));
+  if (it.after?.length) parts.push('AFTER\n' + it.after.slice(0, 18).join('\n'));
+  let text = '', used = 0; for (const p of parts) { const c = estimate(p) + 1; if (used + c > room) { if (!text) text = fit(p, room); break; } text += (text ? '\n' : '') + p; used += c; }
+  const r = await ask(text, 'explain'); if (!r) throw new Error('Quota o limite chiamate raggiunto');
+  return { ...r, spent: usage.spent, cached: usage.cached };
 }

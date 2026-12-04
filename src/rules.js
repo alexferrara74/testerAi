@@ -1,6 +1,24 @@
 // Regole deterministiche: costo AI = 0 token. Applicate solo alle righe AGGIUNTE.
 
+const hasCondAssign = (t) => {
+  const m = t.match(/\b(?:if|while)\s*\(/); if (!m) return false;
+  let depth = 1, i = m.index + m[0].length; const start = i;
+  for (; i < t.length && depth > 0; i++) { if (t[i] === '(') depth++; else if (t[i] === ')') depth--; }
+  const cond = t.slice(start, depth === 0 ? i - 1 : t.length).replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""');
+  const asg = /(?<![=!<>+\-*\/%&|^])=(?![=>])/; let bare = cond;
+  for (let k = 0; k < 6 && /\(/.test(bare); k++) bare = bare.replace(/\(([^()]*)\)/g, (m0, g) => (asg.test(g) ? '#' : 'X')); // ((m = re.exec(s))): assegnazione voluta, racchiusa da parentesi
+  return /(?<![=!<>+\-*\/%&|^])=(?![=>])/.test(bare);
+};
 export const LINE_RULES = [
+  { id: 'LOGIC-COND-ASSIGN', cat: 'logic', sev: 'high', lvl: 'error', fn: hasCondAssign, msg: 'Assegnazione (=) dentro una condizione: probabile errore, intendevi ==/=== ?', langs: ['js', 'java', 'cs', 'php'] },
+  { id: 'LOGIC-NAN-COMPARE', cat: 'logic', sev: 'high', lvl: 'error', re: /[=!]==?\s*NaN\b|\bNaN\s*[=!]==?/, msg: 'Confronto con NaN: e\' sempre falso, usa Number.isNaN()', langs: ['js'] },
+  { id: 'LOGIC-SELF-COMPARE', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\b([A-Za-z_$][\w$.]*)\s*(?:===?|!==?)\s*\1(?![\w$.])/, msg: 'Una variabile confrontata con se stessa: condizione sempre vera/falsa', langs: ['js', 'java', 'cs', 'py'] },
+  { id: 'LOGIC-OFF-BY-ONE', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\bfor\s*\([^;]*;[^;]*<=\s*\w+(?:\.length|\.size\(\)|\.count)\b/, msg: 'Ciclo con <= sulla lunghezza: probabile errore off-by-one', langs: ['js', 'java', 'cs'] },
+  { id: 'LOGIC-ASYNC-FOREACH', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\.forEach\(\s*async\b/, msg: 'forEach con callback async: gli await non vengono attesi', langs: ['js'] },
+  { id: 'LOGIC-DIV-ZERO', cat: 'logic', sev: 'high', lvl: 'error', re: /[\w)\]]\s*\/\s*0(?![.\d\w])/, msg: 'Divisione per zero letterale', langs: ['js', 'java', 'cs', 'py', 'go'] },
+  { id: 'LOGIC-BARE-EXCEPT', cat: 'logic', sev: 'medium', lvl: 'warning', re: /^\s*except\s*:/, msg: 'except senza tipo: nasconde anche errori di programmazione', langs: ['py'] },
+  { id: 'LOGIC-MUTABLE-DEFAULT', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\bdef\s+\w+\([^)]*=\s*(?:\[\]|\{\}|set\(\))/, msg: 'Argomento di default mutabile: condiviso tra le chiamate', langs: ['py'] },
+  { id: 'LOGIC-NONE-EQ', cat: 'logic', sev: 'low', lvl: 'warning', re: /[=!]=\s*None\b/, msg: 'Confronto con None: usa is / is not', langs: ['py'] },
   { id: 'SEC-SECRET-PRIVKEY', cat: 'security', sev: 'critical', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/, msg: 'Chiave privata nel codice' },
   { id: 'SEC-SECRET-AWS', cat: 'security', sev: 'critical', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, msg: 'Possibile AWS access key' },
   { id: 'SEC-SECRET-TOKEN', cat: 'security', sev: 'critical', re: /\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35})\b/, msg: 'Token/API key hardcoded' },
@@ -43,7 +61,18 @@ export function scanHunks(file, hunks) {
         if (r.langs && !r.langs.includes(lang)) continue;
         if (r.skipPath && r.skipPath.test(file)) continue;
         if (r.skipComment && /^\s*(\/\/|#|\*)/.test(t)) continue;
-        if (r.re.test(t)) out.push({ rule: r.id, category: r.cat, severity: r.sev, file, line: n, message: r.msg, code: t.trim().slice(0, 160) });
+        if (r.fn ? r.fn(t) : r.re.test(t)) out.push({ rule: r.id, category: r.cat, severity: r.sev, ...(r.lvl ? { level: r.lvl } : {}), file, line: n, message: r.msg, code: t.trim().slice(0, 160) });
+      }
+    }
+    // codice irraggiungibile: riga dopo return/throw/break/continue allo stesso livello (stesso hunk, righe consecutive)
+    if (['js', 'java', 'cs', 'go', 'php'].includes(lang)) {
+      const ind = (x) => x.match(/^\s*/)[0].length;
+      for (let i = 0; i + 1 < h.added.length; i++) {
+        const a = h.added[i], b = h.added[i + 1];
+        if (b.n !== a.n + 1 || !/^\s*(return|throw|break|continue)\b[^{]*;?\s*$/.test(a.t)) continue;
+        const bt = b.t.trim();
+        if (!bt || /^[})\]]|^(case|default|else|catch|finally)\b|^(\/\/|\/\*|\*)/.test(bt) || ind(b.t) !== ind(a.t)) continue;
+        out.push({ rule: 'LOGIC-UNREACHABLE', category: 'logic', severity: 'high', level: 'error', file, line: b.n, message: 'Codice irraggiungibile dopo return/throw/break/continue', code: bt.slice(0, 160) });
       }
     }
   }

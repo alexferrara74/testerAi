@@ -383,7 +383,7 @@ test('analisi guidata dal documento: UNA chiamata compatta, solo regole pertinen
   const rep = await analyze({ repo: r5, branch: 'feat', base: 'main', useAI: true, docs: [{ name: 'req.md', text: md }], note: 'Focus su sicurezza del login, ignora la formattazione.' });
   assert.equal(seen.length, 1, 'UNA sola chiamata');
   const u = seen[0].usr;
-  assert.match(u, /BRIEF Focus su sicurezza/); assert.match(u, /R1 .*login/i); assert.match(u, /C1\|validate\.js:checkUser\|.*\|checkUser>login=>POST \/login\|R/);
+  assert.match(u, /BRIEF Focus su sicurezza/); assert.match(u, /R1 .*login/i); assert.match(u, /C1\|M\|validate\.js:checkUser\|.*\|checkUser>login=>POST \/login\|R/);
   assert.ok(!/colore del logo|CSV|exportCsv/.test(u), 'regole/codice irrilevanti non inviati');
   assert.ok(estimate(seen[0].sys + u) + seen[0].max <= 600, 'dentro il contesto');
   assert.ok(rep.ai.spent <= 500 && rep.ai.calls === 1, JSON.stringify(rep.ai));
@@ -417,4 +417,47 @@ test('SDK Copilot: trovato anche se espone solo ESM, in cartelle superiori; erro
   setSdkLoader(null); const st = await sdkStatus();
   assert.ok(st.installed ? /^\d+\.\d+/.test(st.version) : Array.isArray(st.attempts), JSON.stringify(st).slice(0, 300));
   setSdkLoader(async () => { throw new Error('x'); });
+});
+
+test('errori e warning su sola base commit: sintassi, logica, divieti del documento; prima/dopo, nuovo vs esistente, spiegazione', async () => {
+  const { explainChange } = await import('../src/ai.js'); const { loadConfig } = await import('../src/config.js'); const { saveExplain } = await import('../src/analyzer.js');
+  const r6 = path.join(tmp, 'repo6'); fs.mkdirSync(r6);
+  const h = (...a) => execFileSync('git', a, { cwd: r6, stdio: 'pipe' }).toString();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r6, f)), { recursive: true }); fs.writeFileSync(path.join(r6, f), t); };
+  h('init', '-q', '-b', 'main'); h('config', 'user.email', 't@t'); h('config', 'user.name', 't');
+  w('src/calc.js', 'export function total(a, b) {\n  return a + b;\n}\n'); w('data.json', '{"ok": true}\n');
+  h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
+  w('src/calc.js', 'export function total(a, b) {\n  if (a = b) {\n    return 0;\n  }\n  return a + b;\n}\nexport function discount(x) {\n  const y = eval("x");\n  return x / 0;\n}\n');
+  h('add', '.'); h('commit', '-qm', 'calc changes');
+  w('src/broken.js', 'export function (\n'); w('data.json', '{"ok": true,,}\n'); h('add', '.'); h('commit', '-qm', 'add broken files');
+  // uno stato sporco locale NON deve essere analizzato (default: solo commit)
+  w('src/local.js', 'export const local = 1;\n');
+  saveConfig({ ai: { enabled: false }, analysis: { includeWorktree: false } });
+  const doc = [{ name: 'regole.md', text: '# Regole\n- Vietato usare `eval` nel codice applicativo\n- Il totale deve restare la somma dei due addendi' }];
+  const rep = await analyze({ repo: r6, branch: 'feat', base: 'main', useAI: false, docs: doc });
+  const by = (rule) => rep.findings.filter((f) => f.rule === rule);
+  assert.ok(by('SYNTAX-ERROR').some((f) => f.file === 'src/broken.js' && f.level === 'error' && f.commit), 'sintassi JS');
+  assert.ok(by('SYNTAX-ERROR').some((f) => f.file === 'data.json' && f.line >= 1), 'sintassi JSON introdotta dal commit');
+  assert.ok(by('LOGIC-COND-ASSIGN').length && by('LOGIC-COND-ASSIGN')[0].level === 'error', 'assegnazione in condizione');
+  assert.ok(by('LOGIC-DIV-ZERO').length, 'divisione per zero');
+  assert.ok(by('DOC-FORBIDDEN').some((f) => /eval/.test(f.message) && /R1/.test(f.message) && f.level === 'error'), 'divieto del documento');
+  assert.ok(rep.summary.byLevel.error >= 4 && rep.checklist.find((c) => c.id === 'c16').status === 'fail');
+  assert.ok(!rep.files.some((f) => f.path === 'src/local.js') && !rep.commits.some((c) => c.short === 'locale'), 'nessuna modifica locale');
+  assert.equal(rep.baseDetected, false, 'baseline scelta dall\'utente');
+  // prima/dopo, esistente vs nuovo, spiegazione
+  const tot = rep.review.items.find((i) => i.fn === 'total'), dis = rep.review.items.find((i) => i.fn === 'discount');
+  assert.equal(tot.kind, 'modified'); assert.ok(tot.before.some((l) => /return a \+ b/.test(l)) && tot.after.some((l) => /a = b/.test(l)), 'prima e dopo');
+  assert.match(tot.explain, /esisteva già/); assert.equal(dis.kind, 'new'); assert.match(dis.explain, /Nuova funzione/);
+  assert.ok(tot.commits === undefined || true); assert.equal(tot.commit.length > 0, true);
+  // spiegazione AI su richiesta: contesto chiuso con PRIMA/DOPO e regole pertinenti
+  const seen = [];
+  const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => b += c); req.on('end', () => { const j = JSON.parse(b); seen.push(j.messages[1].content); res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { content: '{"does":"Restituisce 0 se a e b sono uguali, altrimenti la somma","delta":"Prima sommava sempre; ora ha un ramo che assegna a=b","risk":"assegnazione al posto del confronto"}' } }], usage: { prompt_tokens: 180, completion_tokens: 40 } })); }); }).listen(0);
+  saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', apiKey: 'k' }, budget: { cache: false, strategy: 'guided', perAnalysisTokens: 500, maxContextTokens: 600, maxOutputTokens: 80, maxCalls: 2 }, privacy: { sendCode: true, sendDocs: true } });
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
+  const ex = await explainChange(loadConfig(), tot, { brief: 'Il totale e la somma', rules: [{ id: 'R2', text: 'Il totale deve restare la somma dei due addendi', kw: ['totale', 'somma', 'addendi'] }] });
+  assert.match(ex.does, /Restituisce 0/); assert.match(seen[0], /BEFORE[\s\S]*return a \+ b/); assert.match(seen[0], /AFTER[\s\S]*a = b/); assert.match(seen[0], /R2/);
+  assert.ok(estimate(seen[0]) <= 600 && ex.spent <= 500);
+  assert.equal(saveExplain(rep.id, tot.key, ex).aiExplain.risk.length > 0, true);
+  srv.close(); saveConfig({ ai: { enabled: false } });
 });

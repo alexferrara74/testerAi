@@ -10,6 +10,7 @@ import { computeImpact } from './impact.js';
 import { buildReview, reviewStats, reviewChecklistItem, loadStore, saveStore } from './review.js';
 import { triage, impactReview, guidedReview, renderPack, newUsage } from './ai.js';
 import { distill, words } from './docs.js';
+import { checkSyntax } from './syntax.js';
 import { loadConfig, DATA } from './config.js';
 
 export const PHASES = [['collect', 'Raccolta modifiche'], ['rules', 'Regole statiche'], ['cve', 'Verifica CVE'], ['commits', 'Analisi per commit'], ['review', 'Revisione riga per riga'], ['impact', 'Impatto sugli endpoint'], ['symbols', 'Simboli rimossi / firme'], ['ai', 'Revisione AI']];
@@ -99,6 +100,34 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   /* --- analisi per singolo commit (0 token) + attribuzione dei problemi al commit che li ha introdotti --- */
   onProgress('commits');
   const perCommit = await analyzeCommits(repo, commits, { ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxCommits });
+
+  /* --- errori di SINTASSI e divieti del documento (0 token), attribuiti al commit che li introduce --- */
+  {
+    const extra = [];
+    try { extra.push(...(await checkSyntax({ repo, commits, perCommit: perCommit.byHash, ignored: (p) => ignored(cfg, p) }))); } catch (e) { /* controllo opzionale */ }
+    const forbids = dist.rules.filter((r) => r.forbid?.length);
+    if (forbids.length) {
+      const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      outer: for (const c of commits) {
+        const a = perCommit.byHash.get(c.hash); if (!a || c.merge) continue;
+        for (const [file, d] of a.diff) { if (ignored(cfg, file)) continue;
+          for (const h of d.hunks) for (const { n, t } of h.added) {
+            if (/^\s*(\/\/|#|\*|\/\*)/.test(t)) continue;
+            for (const r of forbids) for (const tok of r.forbid) {
+              const hit = /^[\w$.]+$/.test(tok) ? new RegExp('(?<![\\w$])' + esc(tok) + '(?![\\w$])').test(t) : t.includes(tok);
+              if (hit) extra.push({ rule: 'DOC-FORBIDDEN', category: 'doc', severity: 'high', level: 'error', file, line: n, commit: c.short, message: `Il documento vieta «${tok}» (${r.id}): ${r.text}`, code: t.trim().slice(0, 160) });
+            }
+            if (extra.length >= 60) break outer;
+          } }
+      }
+    }
+    const seenX = new Set();
+    for (const f of extra) {
+      const k = `${f.rule}|${f.file}|${f.line}|${f.message}`; if (seenX.has(k)) continue; seenX.add(k);
+      const hash = commits.find((c) => c.short === f.commit)?.hash; const a = hash && perCommit.byHash.get(hash); if (a) a.findings.push({ rule: f.rule, severity: f.severity, level: f.level, file: f.file, line: f.line, message: f.message, code: f.code });
+      add(f);
+    }
+  }
   const finalKeys = new Set(findings.filter((f) => f.code).map(findingKey));
   const introducedBy = new Map();
   for (const c of commits) for (const cf of perCommit.byHash.get(c.hash)?.findings || []) if (cf.code) introducedBy.set(findingKey(cf), c);
@@ -184,7 +213,8 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
       const tags = it.tags.filter((t) => t.sev !== 'none').sort((a, b) => SEV[b.sev] - SEV[a.sev]); const im = it.impact; const pk = packOf.get(it.id);
       const key = pk ? pk.key : it.file + '|' + (im?.fn || it.newStart);
       let g = groups.get(key);
-      if (!g) { g = { where: `${path.basename(it.file)}:${im?.fn || 'L' + (it.newStart || 1)}`, file: it.file, line: it.newStart, commit: it.commit, tags: [], itemIds: [], findingIds: [], priority: 0, route: '', idents: [], pack: pk }; groups.set(key, g); }
+      if (!g) { const rm = it.lines.find((l) => l.k === '-' && l.t.trim()), ad = it.lines.find((l) => l.k === '+' && l.t.trim()); const cz = (x) => (x ? x.t.trim().replace(/\s+/g, ' ').slice(0, 55) : '');
+        g = { where: `${path.basename(it.file)}:${it.fn || im?.fn || 'L' + (it.newStart || 1)}`, k: { new: 'N', 'new-file': 'N', removed: 'D', 'removed-file': 'D' }[it.kind] || 'M', delta: `${rm ? '-' + cz(rm) : ''}${ad ? ' +' + cz(ad) : ''}`.trim(), file: it.file, line: it.newStart, commit: it.commit, tags: [], itemIds: [], findingIds: [], priority: 0, route: '', idents: [], pack: pk }; groups.set(key, g); }
       g.itemIds.push(it.id);
       for (const t of tags) if (!g.tags.includes(t.id) && g.tags.length < 3) g.tags.push(t.id);
       g.priority = Math.max(g.priority, tags[0] ? TW[tags[0].sev] : 0, im?.risk ? TW[im.risk] : 0);
@@ -264,7 +294,10 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     if (!aiInfo.used) Object.assign(aiInfo, { used: usage.calls + usage.cached > 0, ...usage, errors: aiInfo.errors });
   } else aiInfo.note = cfg.privacy.offline ? 'Modalità offline: nessun dato lascia il PC.' : useAI ? 'AI non abilitata/configurata: analisi solo statica (0 token).' : 'AI disattivata per questa analisi.';
 
-  findings.sort((a, b) => SEV[b.severity] - SEV[a.severity]);
+  // livello: ERRORE (da correggere: sintassi, logica certa, violazione del documento, problemi gravi) / WARNING (da valutare) / INFO
+  const levelOf = (f) => (f.ai === 'falso positivo' ? 'info' : f.rule === 'DOC-RULE' ? 'error' : f.ai === 'incerto' ? 'warning' : f.level || (SEV[f.severity] >= 4 ? 'error' : f.severity === 'medium' ? 'warning' : 'info'));
+  for (const f of findings) f.level = levelOf(f);
+  findings.sort((a, b) => ({ error: 3, warning: 2, info: 1 }[b.level] - { error: 3, warning: 2, info: 1 }[a.level]) || SEV[b.severity] - SEV[a.severity]);
 
   /* --- checklist --- */
   const has = (...rules) => findings.filter((f) => rules.includes(f.rule) && f.ai !== 'falso positivo');
@@ -283,6 +316,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     { id: 'c9', title: `Branch aggiornato rispetto a ${base}`, status: behind ? 'warn' : 'pass', detail: behind ? `${behind} commit di ${base} non ancora integrati: rischio regressioni al merge` : 'allineato', checked: false },
     { id: 'c10', title: 'Modifiche locali non committate', status: wt ? 'warn' : dirty.length ? 'warn' : 'pass', detail: wt ? `${dirty.length} file locali INCLUSI nell'analisi (voce «locale»): ricordati di committarli` : dirty.length ? `${dirty.length} file non committati su un altro branch: non analizzati` : 'nessuna modifica locale', checked: false },
     { ...reviewChecklistItem(reviewStats(review.items)), checked: false },
+    item('c16', 'Nessun errore di sintassi, di logica o rispetto al documento/prompt', findings.filter((f) => ['syntax', 'logic', 'doc'].includes(f.category) && f.level === 'error'), 'correggi nel codice'),
     item('c15', 'Impatto sugli endpoint verificato (chiamanti non toccati, test nel percorso)', has('REG-IMPACT'), 'vedi scheda Impatto'),
     { id: 'c11', title: 'Revisione AI completata', status: aiInfo.used ? (aiInfo.skipped || aiInfo.errors.length ? 'warn' : 'pass') : 'manual', detail: aiInfo.used ? `${aiInfo.calls} chiamate, ${aiInfo.spent} token spesi, ${aiInfo.skipped} elementi non inviati per budget` : aiInfo.note, checked: false },
   ];
@@ -291,9 +325,9 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   const report = {
     id: new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + crypto.randomBytes(2).toString('hex'),
     createdAt: new Date().toISOString(), repo, branch, base, baseDetected: !!detected, mergeBase: mb, behind, dirty: dirty.length,
-    summary: { impactedEndpoints: impact.endpoints.length, localChanges: wt, commits: commits.length, commitsAnalyzed: perCommit.analyzed, files: files.length, added: files.reduce((s, f) => s + f.add, 0), deleted: files.reduce((s, f) => s + f.del, 0), findings: findings.length, bySeverity: bySev,
+    summary: { byLevel: findings.reduce((o, f) => (o[f.level] = (o[f.level] || 0) + 1, o), {}), impactedEndpoints: impact.endpoints.length, localChanges: wt, commits: commits.length, commitsAnalyzed: perCommit.analyzed, files: files.length, added: files.reduce((s, f) => s + f.add, 0), deleted: files.reduce((s, f) => s + f.del, 0), findings: findings.length, bySeverity: bySev,
       byStatus: files.reduce((o, f) => (o[f.status] = (o[f.status] || 0) + 1, o), {}) },
-    commits, files, findings, checklist, ai: aiInfo, deps, cve: cveInfo, docs: { names: docs.map((d) => d.name), rules: dist.rules.length, note: !!note.trim() },
+    commits, files, findings, checklist, ai: aiInfo, deps, cve: cveInfo, docs: { names: docs.map((d) => d.name), rules: dist.rules.length, note: !!note.trim(), brief: note.trim().slice(0, 800), rulesText: dist.rules.slice(0, 80).map((r) => ({ id: r.id, text: r.text })) },
     impact,
     review: { items: review.items, stats: reviewStats(review.items), resolved: review.resolved, truncated: review.truncated },
   };
@@ -314,6 +348,11 @@ export const getReport = (id) => JSON.parse(fs.readFileSync(rpath(id), 'utf8'));
 export function setChecked(id, itemId, checked) {
   const r = getReport(id); const c = r.checklist.find((x) => x.id === itemId); if (!c) throw new Error('voce non trovata');
   c.checked = !!checked; fs.writeFileSync(rpath(id), JSON.stringify(r)); return r;
+}
+
+export function saveExplain(id, key, data) {
+  const r = getReport(id); const it = r.review.items.find((x) => x.key === key); if (!it) throw new Error('voce non trovata');
+  it.aiExplain = data; fs.writeFileSync(rpath(id), JSON.stringify(r)); return it;
 }
 
 export function setReviewState(id, keys, state, note) {

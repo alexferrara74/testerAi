@@ -35,6 +35,7 @@ export function pdfToText(buf) {
 }
 
 const CUE = /\b(deve|devono|dovr\w+|vietat\w+|non\s+(?:deve|devono|può|possono|è\s+consentit\w+)|obbligator\w+|sempre|mai|must|shall|should|never|always|required|forbidden|do\s+not|don't|given|when|then)\b/i;
+const FORBID_CUE = /vietat\w+|non\s+(?:usare|utilizzare|deve|devono|può|possono|è\s+consentit\w+)|\bmai\b|never|do\s+not|don't|must\s+not|forbidden|evitare|avoid|deprecat/i;
 const SECTION_RULES = /requisit|criteri|regol|rules|acceptance|vincol|non funzional|sicurezz|security|constraint/i;
 const STOP = new Set(['questo', 'questa', 'quando', 'sempre', 'devono', 'deve', 'della', 'delle', 'degli', 'nella', 'nelle', 'dello', 'with', 'that', 'this', 'from', 'have', 'must', 'should', 'shall', 'sono', 'essere', 'viene', 'tutti', 'ogni', 'come', 'anche']);
 export const words = (t) => [...new Set((t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').match(/[a-z][a-z0-9_]{3,}/g) || []).filter((w) => !STOP.has(w)))];
@@ -47,7 +48,8 @@ export function distill(documents) {
     if (x.length < 25 || x.length > 600) return; // titoli e frammenti brevi non sono regole
     x = (sec ? `${sec.slice(0, 28)}: ` : '') + x; x = x.length > 170 ? x.slice(0, 167) + '…' : x;
     const key = x.toLowerCase().replace(/\W+/g, ''); if (seen.has(key)) return; seen.add(key);
-    rules.push({ id: 'R' + (rules.length + 1), text: x, kw: words(x), src: name });
+    const forbid = FORBID_CUE.test(t) ? [...new Set([...(t.match(/`([^`\n]{2,40})`/g) || []).map((q) => q.slice(1, -1)), ...(t.match(/["«“]([^"»”\n]{2,40})["»”]/g) || []).map((q) => q.slice(1, -1))])].filter((q) => !/\s{2,}/.test(q)) : [];
+    rules.push({ id: 'R' + (rules.length + 1), text: x, kw: words(x), src: name, forbid });
   };
   for (const d of documents) {
     let sec = '', inCode = false;
@@ -77,7 +79,7 @@ export function pickRules(rules, changes, tokens) {
   const hits = new Map();
   for (const c of changes) {
     const cw = new Set([...words(c.where), ...words(c.route || ''), ...c.tags.flatMap((t) => words(DOMAIN[t] || t)), ...(c.idents || [])]);
-    const scored = rules.map((r) => { let s = 0; for (const k of r.kw) if (cw.has(k)) s += 1 + k.length / 12; if (CUE.test(r.text)) s += 0.4; return { r, s }; }).filter((x) => x.s >= 1.5).sort((a, b) => b.s - a.s).slice(0, 2);
+    const scored = rules.map((r) => { let s = 0; for (const k of r.kw) { if (cw.has(k)) s += 1 + k.length / 12; else if (k.length >= 5 && [...cw].some((w) => w.length >= 5 && (k.startsWith(w) || w.startsWith(k)))) s += 0.8; } if (CUE.test(r.text)) s += 0.4; return { r, s }; }).filter((x) => x.s >= 1.2).sort((a, b) => b.s - a.s).slice(0, 2);
     c.rules = scored.map((x) => x.r.id);
     for (const { r, s } of scored) hits.set(r.id, (hits.get(r.id) || 0) + s);
   }

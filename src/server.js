@@ -5,8 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveConfig, publicConfig, ROOT } from './config.js';
 import * as G from './git.js';
-import { analyze, PHASES, listReports, getReport, setChecked, setReviewState, toMarkdown } from './analyzer.js';
-import { diagnose, listModels } from './ai.js';
+import { analyze, PHASES, listReports, getReport, setChecked, setReviewState, saveExplain, toMarkdown } from './analyzer.js';
+import { diagnose, listModels, explainChange } from './ai.js';
 import { sdkStatus } from './copilot.js';
 import { readUsage, setUsed } from './usage.js';
 import { allowedDestinations, readEgressLog } from './privacy.js';
@@ -115,6 +115,16 @@ export function createServer() {
       if ((m = u.pathname.match(/^\/api\/reports\/([\w-]+)\/review$/)) && req.method === 'POST') {
         const b = await readBody(req);
         return send(res, 200, setReviewState(m[1], Array.isArray(b.keys) ? b.keys.map(String) : [], b.state, b.note));
+      }
+      if ((m = u.pathname.match(/^\/api\/reports\/([\w-]+)\/explain$/)) && req.method === 'POST') {
+        const b = await readBody(req); const cfg = loadConfig(); const r = getReport(m[1]); const it = r.review.items.find((x) => x.key === String(b.key));
+        if (!it) throw new Error('voce non trovata');
+        if (cfg.privacy.offline) throw new Error('Modalità offline attiva');
+        if (!cfg.ai.enabled || !cfg.ai.model) throw new Error('AI non configurata: collega un provider e scegli il modello in Configurazione');
+        if (!cfg.privacy.sendCode) throw new Error('«Solo metadati» attivo: la spiegazione richiede di inviare le righe di codice (Configurazione → Privacy)');
+        const rules = (r.docs?.rulesText || []).map((x) => ({ ...x, kw: (x.text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z][a-z0-9_]{3,}/g) || []) }));
+        const ex = await explainChange(cfg, it, { brief: r.docs?.brief || '', rules });
+        return send(res, 200, saveExplain(m[1], it.key, ex).aiExplain);
       }
       if (u.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' });
 
