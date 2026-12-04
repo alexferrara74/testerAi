@@ -133,7 +133,7 @@ const cap140 = (arr) => arr.map((l) => l.replace(/\s+$/, '').slice(0, 140));
  * regressione) o e' nuovo (rischio errori), una spiegazione e i tag di logica/regressione. Nessun codice fuori dai commit.
  * Le decisioni (consapevole / da fixare) sono salvate per contenuto.
  */
-export async function buildReview({ repo, commits, perCommit, finalDiff, store, ignored, max = 500 }) {
+export async function buildReview({ repo, mb, commits, perCommit, finalDiff, store, ignored, max = 500 }) {
   const finals = finalAddedMap(finalDiff), finalsRem = finalRemovedMap(finalDiff);
   let n = 0; const items = []; const rcache = new Map();
   const read = async (ref, f) => { const k = ref + '|' + f; if (!rcache.has(k)) rcache.set(k, (await G.readFileAt(repo, ref, f)).split('\n')); return rcache.get(k); };
@@ -159,10 +159,15 @@ export async function buildReview({ repo, commits, perCommit, finalDiff, store, 
       const src = R.langOf(f.path) !== 'other';
       const after = src && f.status !== 'D' ? await read(afterRef, f.path) : [];
       const before = src && f.status !== 'A' ? await read(beforeRef, f.oldPath || f.path) : [];
-      const beforeDefs = defNames(before), afterDefs = defNames(after);
+      const afterDefs = defNames(after);
+      // RIFERIMENTO = branch di baseline (mb), non il commit genitore: una regressione esiste solo se il codice toccato
+      // esisteva nel riferimento. Togliere un `if` aggiunto da un commit precedente di questo branch non e' una regressione.
+      const baseLines = src && f.status !== 'A' && mb ? await read(mb, f.oldPath || f.path) : [];
+      const baseSet = new Set(baseLines.map((l) => norm(l)).filter((q) => q.length > 2)); const baseDefs = defNames(baseLines);
       const mk = (x) => {
-        const lines = [...x.removed.map((r) => ({ k: '-', n: r.n, t: r.t.slice(0, 220) })), ...x.added.map((r) => ({ k: '+', n: r.n, t: r.t.slice(0, 220) }))];
-        const cl = classify(f.path, { added: x.added, removed: x.removed });
+        const lines = [...x.removed.map((r) => ({ k: '-', n: r.n, t: r.t.slice(0, 220), own: src && baseSet.size > 0 && !baseSet.has(norm(r.t)) })), ...x.added.map((r) => ({ k: '+', n: r.n, t: r.t.slice(0, 220) }))];
+        const removedBase = baseSet.size || !src ? x.removed.filter((r) => baseSet.has(norm(r.t))) : x.removed; // solo le righe che esistevano nel riferimento
+        const cl = classify(f.path, { added: x.added, removed: removedBase });
         const lo = Math.min(...x.ranges.map((r) => r[0])), hi = Math.max(...x.ranges.map((r) => r[1]));
         const rf = a.findings.filter((y) => y.file === f.path && y.line >= lo && y.line <= hi && y.severity !== 'info');
         const tags = [...rf.map((y) => ({ id: y.rule, label: y.message, sev: y.severity, hint: 'Segnalazione delle regole statiche: correggi nel codice.', detail: y.code || '', rule: true })), ...cl.tags];
@@ -176,7 +181,7 @@ export async function buildReview({ repo, commits, perCommit, finalDiff, store, 
       const groups = new Map(); const removedUnits = [];
       for (const h of d.hunks) {
         const remDefs = h.removed.map((r) => defAt(r.t)?.name).filter((nm) => nm && !afterDefs.has(nm));
-        if (src && remDefs.length && !h.added.length) { const nm = remDefs[0]; const di = before.findIndex((l) => defAt(l)?.name === nm); removedUnits.push({ kind: 'removed', fn: nm, removed: h.removed, added: [], ranges: [[h.newStart, h.newStart + 1]], oldStart: h.oldStart, before: di >= 0 ? bodyRange(before, di, 40) : [], after: [] }); continue; }
+        if (src && remDefs.length && !h.added.length) { const nm = remDefs.find((q) => baseDefs.has(q)); if (!nm) continue; /* funzione creata e poi tolta in questo branch: nulla da segnalare */ const di = baseLines.findIndex((l) => defAt(l)?.name === nm); removedUnits.push({ kind: 'removed', fn: nm, removed: h.removed, added: [], ranges: [[h.newStart, h.newStart + 1]], oldStart: h.oldStart, before: di >= 0 ? bodyRange(baseLines, di, 40) : [], after: [] }); continue; }
         let enc = { type: 'module' };
         if (src && after.length) { const idx = Math.min(Math.max(0, (h.added[0]?.n ?? h.newStart) - 1), after.length - 1); enc = enclosing(after, idx, f.path); }
         const key = enc.type === 'fn' ? 'fn:' + enc.name : enc.type === 'endpoint' ? 'ep:' + enc.label : 'module';
@@ -185,7 +190,7 @@ export async function buildReview({ repo, commits, perCommit, finalDiff, store, 
       for (const g of groups.values()) {
         const added = g.hunks.flatMap((h) => h.added), removed = g.hunks.flatMap((h) => h.removed); const ranges = g.hunks.map((h) => [h.newStart, h.newStart + Math.max(1, h.added.length)]);
         let kind = 'module', fn = '', bef = [], aft = [];
-        if (g.enc.type === 'fn') { fn = g.enc.name; kind = beforeDefs.has(fn) ? 'modified' : 'new'; const bi = before.findIndex((l) => defAt(l)?.name === fn); if (bi >= 0) bef = bodyRange(before, bi, 40); aft = bodyRange(after, g.enc.line - 1, 40); }
+        if (g.enc.type === 'fn') { fn = g.enc.name; kind = baseDefs.has(fn) ? 'modified' : 'new'; const bi = baseLines.findIndex((l) => defAt(l)?.name === fn); if (bi >= 0) bef = bodyRange(baseLines, bi, 40); aft = bodyRange(after, g.enc.line - 1, 40); }
         else if (g.enc.type === 'endpoint') { kind = 'modified'; fn = g.enc.handler || g.enc.label; aft = after.slice(Math.max(0, g.enc.line - 1), g.enc.line + 12); const bi = before.findIndex((l) => endpointInLine(l)?.label === g.enc.label); if (bi >= 0) bef = before.slice(bi, bi + 12); }
         else if (src) { aft = after.slice(Math.max(0, g.hunks[0].newStart - 3), g.hunks[0].newStart + 12); bef = before.slice(Math.max(0, g.hunks[0].oldStart - 3), g.hunks[0].oldStart + 12); }
         const u = mk({ kind, fn, removed, added, ranges, oldStart: g.hunks[0].oldStart, before: bef, after: aft });

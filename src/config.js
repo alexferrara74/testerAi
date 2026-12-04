@@ -71,7 +71,7 @@ export function loadConfig() {
 const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
 
 // Minimi sotto i quali l'AI non riesce a partire: la configurazione NON puo' scendere sotto questi valori.
-export const LIMITS = { systemTokens: 100, minOutput: 40, maxOutput: 190, contentTokens: 90, explainMin: 300 };
+export const LIMITS = { systemTokens: 125, minOutput: 40, maxOutput: 190, contentTokens: 90, explainMin: 300 };
 export const minAnalysis = (out = 80) => LIMITS.systemTokens + out + 8 + LIMITS.contentTokens;
 let adjusted = [];
 export const takeAdjustments = () => { const a = adjusted; adjusted = []; return a; };

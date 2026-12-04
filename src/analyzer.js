@@ -146,7 +146,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   /* --- revisione riga per riga: ogni hunk di ogni commit diventa una voce da decidere (0 token) --- */
   onProgress('review');
   const store = loadStore(repo, branch);
-  const review = await buildReview({ repo, commits, perCommit: perCommit.byHash, finalDiff: diff, store, ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxReviewItems });
+  const review = await buildReview({ repo, mb, commits, perCommit: perCommit.byHash, finalDiff: diff, store, ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxReviewItems });
   saveStore(repo, branch, store);
   for (const it of review.items) {
     if (it.state === 'superseded') continue;
@@ -200,6 +200,9 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   }
 
   /* --- AI (opzionale, a budget) --- */
+  // copertura per commit: cosa e' stato (o non e' stato) valutato dall'AI e perche'
+  const commitAi = {};
+  for (const c of commits) { if (c.merge) continue; const its = review.items.filter((i) => i.commit === c.short); commitAi[c.short] = { items: its.length, superseded: its.filter((i) => i.state === 'superseded').length, trivial: its.filter((i) => i.level === 'trivial' && i.state !== 'superseded').length, candidates: 0, sent: 0 }; }
   const aiInfo = { privacy: { sendCode: cfg.privacy.sendCode, redact: cfg.privacy.redactSecrets, offline: cfg.privacy.offline }, used: false, provider: cfg.ai.provider, model: cfg.ai.model, maxContextTokens: cfg.budget.maxContextTokens, monthlyLimit: cfg.budget.monthlyTokens, spent: 0, calls: 0, cached: 0, estIn: 0, estOut: 0, in: 0, out: 0, skipped: 0, errors: [], note: '' };
   if (aiReady && cfg.budget.strategy === 'guided') {
     /* UNA chiamata compatta guidata dal documento: BRIEF + regole pertinenti + una riga per modifica rischiosa */
@@ -234,6 +237,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     try {
       const gr = await guidedReview(cfg, { rules: dist.rules, brief: note }, changes, usage, { render: async (pack, tokens) => renderPack(pack, tokens, false) });
       aiInfo.errors.push(...gr.errors);
+      for (const c of changes) { const cv = commitAi[c.commit]; if (cv) { cv.candidates++; if (gr.sent.has(c.id)) cv.sent++; } }
       for (const c of changes) {
         if (!gr.sent.has(c.id)) continue;
         const v = gr.results.get(c.id); const verdict = v ? v.v : 'ok';
@@ -335,6 +339,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
       byStatus: files.reduce((o, f) => (o[f.status] = (o[f.status] || 0) + 1, o), {}) },
     commits, files, findings, checklist, ai: aiInfo, deps, cve: cveInfo, docs: { names: docs.map((d) => d.name), rules: dist.rules.length, note: !!note.trim(), brief: note.trim().slice(0, 800), rulesText: dist.rules.slice(0, 80).map((r) => ({ id: r.id, text: r.text })) },
     impact,
+    commitAi,
     review: { items: review.items, stats: reviewStats(review.items), resolved: review.resolved, truncated: review.truncated },
   };
   fs.mkdirSync(path.join(DATA, 'reports'), { recursive: true });

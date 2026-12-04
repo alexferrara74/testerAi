@@ -540,7 +540,7 @@ test('quota troppo bassa: il messaggio dice quale limite alzare e di quanto; pro
   const r9 = path.join(tmp, 'repo9'); // riuso del repo con piu' commit
   fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
   saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', perAnalysisTokens: 150, maxContextTokens: 150, maxOutputTokens: 40, maxCalls: 2 } });
-  const need = minAnalysisTokens(loadConfig()); assert.ok(need <= 240, 'minimo contenuto: ' + need);
+  const need = minAnalysisTokens(loadConfig()); assert.ok(need <= 330, 'minimo contenuto: ' + need);
   const { LIMITS, minAnalysis } = await import('../src/config.js'); const { estimate: est } = await import('../src/tokens.js');
   assert.ok(loadConfig().budget.perAnalysisTokens >= minAnalysis(40) && loadConfig().budget.maxContextTokens >= minAnalysis(40), 'la configurazione non scende sotto il minimo');
   { const f = path.join(process.env.TESTERAI_DATA, 'config.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8')); c.budget.perAnalysisTokens = 150; c.budget.maxContextTokens = 150; fs.writeFileSync(f, JSON.stringify(c)); }
@@ -560,9 +560,9 @@ test('configurazione: minimi non aggirabili; il campo modificato vince, nessun v
   const sys = (n) => src.match(new RegExp(`const ${n} = '([\\s\\S]*?)';\\n`))[1].replace(/\\"/g, '"');
   assert.ok(estimate(sys('SYSTEM_G')) <= LIMITS.systemTokens, 'systemTokens copre il prompt guidato: ' + estimate(sys('SYSTEM_G')));
   assert.ok(estimate(sys('SYSTEM_E')) + 110 + 8 + LIMITS.contentTokens <= LIMITS.explainMin + 1, 'explainMin copre la spiegazione: ' + estimate(sys('SYSTEM_E')));
-  saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 300, maxContextTokens: 300, maxOutputTokens: 80, explainTokens: 400 } }); takeAdjustments();
+  saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 400, maxContextTokens: 400, maxOutputTokens: 80, explainTokens: 400 } }); takeAdjustments();
   // alzare SOLO "per chiamata" sopra "per analisi": prima tornava a 300 (il valore piu' basso)
-  saveConfig({ budget: { maxContextTokens: 600 } }); let b = loadConfig().budget; assert.equal(b.maxContextTokens, 600); assert.equal(b.perAnalysisTokens, 600); assert.ok(takeAdjustments().some((m) => /Max per analisi: 300 → 600/.test(m)));
+  saveConfig({ budget: { maxContextTokens: 600 } }); let b = loadConfig().budget; assert.equal(b.maxContextTokens, 600); assert.equal(b.perAnalysisTokens, 600); assert.ok(takeAdjustments().some((m) => /Max per analisi: 400 → 600/.test(m)));
   // abbassare "per analisi" abbassa "per chiamata" (vince il campo modificato)
   saveConfig({ budget: { perAnalysisTokens: 350 } }); b = loadConfig().budget; assert.equal(b.perAnalysisTokens, 350); assert.equal(b.maxContextTokens, 350);
   // sotto il minimo: portato al minimo e segnalato
@@ -570,4 +570,29 @@ test('configurazione: minimi non aggirabili; il campo modificato vince, nessun v
   assert.equal(b.maxOutputTokens, LIMITS.minOutput); assert.ok(b.perAnalysisTokens >= minAnalysis(LIMITS.minOutput) && b.maxContextTokens >= minAnalysis(LIMITS.minOutput) && b.explainTokens >= LIMITS.explainMin);
   assert.ok(adj.some((m) => /minimo consentito/.test(m)), adj.join(' | '));
   saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 500, maxContextTokens: 600, maxOutputTokens: 80, explainTokens: 400 } });
+});
+
+test('riferimento = baseline: togliere un if aggiunto da me non e una regressione; togliere un if esistente si; copertura per commit', async () => {
+  const r10 = path.join(tmp, 'repo10'); fs.mkdirSync(r10);
+  const h = (...a) => execFileSync('git', a, { cwd: r10, stdio: 'pipe' }).toString();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r10, f)), { recursive: true }); fs.writeFileSync(path.join(r10, f), t); };
+  h('init', '-q', '-b', 'main'); h('config', 'user.email', 't@t'); h('config', 'user.name', 't');
+  w('src/a.js', 'export function calc(x) {\n  if (x == null) return 0;\n  return x * 2;\n}\n'); h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
+  w('src/a.js', 'export function calc(x) {\n  if (x == null) return 0;\n  if (x < 0) return -1;\n  return x * 2;\n}\nexport function fresh(u) {\n  if (!u) return null;\n  return u.id;\n}\n'); h('add', '.'); h('commit', '-qm', 'add guards and fresh');
+  w('src/a.js', 'export function calc(x) {\n  if (x == null) return 0;\n  return x * 2;\n}\nexport function fresh(u) {\n  return u.id;\n}\n'); h('add', '.'); h('commit', '-qm', 'remove my own guards');
+  w('src/a.js', 'export function calc(x) {\n  return x * 2;\n}\nexport function fresh(u) {\n  return u.id;\n}\n'); h('add', '.'); h('commit', '-qm', 'drop baseline guard');
+  saveConfig({ ai: { enabled: false } });
+  const rep = await analyze({ repo: r10, branch: 'feat', base: 'main', useAI: false });
+  const c1 = rep.commits.find((c) => c.subject === 'add guards and fresh'), c2 = rep.commits.find((c) => c.subject === 'remove my own guards'), c3 = rep.commits.find((c) => c.subject === 'drop baseline guard');
+  const of = (c) => rep.review.items.filter((i) => i.commit === c.short);
+  // commit 2 toglie solo codice aggiunto da me: nessun tag di regressione, voce non attiva
+  assert.ok(of(c2).length > 0 && of(c2).every((i) => !i.tags.some((t) => t.id.startsWith('reg-')) && (i.state === 'superseded' || i.level === 'trivial')), JSON.stringify(of(c2).map((i) => [i.fn, i.state, i.level, i.tags.map((t) => t.id)])));
+  // commit 3 toglie un controllo che ESISTEVA nel riferimento: regressione su codice esistente, con il "prima" dal riferimento
+  const reg = of(c3).find((i) => i.fn === 'calc'); assert.ok(reg && reg.kind === 'modified' && reg.tags.some((t) => t.id === 'reg-guard'), JSON.stringify(of(c3)));
+  assert.ok(reg.before.some((l) => /x == null/.test(l)), 'prima = come era nel riferimento');
+  const guards = rep.findings.filter((f) => f.rule === 'REV-REG-GUARD'); assert.equal(guards.length, 1); assert.equal(guards[0].commit, c3.short);
+  // la funzione nuova e' "new": nessun controllo mancante e' una regressione
+  assert.ok(rep.review.items.filter((i) => i.fn === 'fresh').every((i) => i.kind === 'new' && !i.tags.some((t) => t.id.startsWith('reg-'))));
+  // copertura per commit
+  assert.equal(Object.keys(rep.commitAi).length, 3); assert.ok(rep.commitAi[c2.short].superseded >= 1 && rep.commitAi[c3.short].items >= 1);
 });

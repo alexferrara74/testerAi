@@ -230,7 +230,7 @@ export async function listModels(ai) {
  * con percorso fino all'endpoint). L'AI elenca solo cio' che NON e' ok. Un solo follow-up opzionale su UNA modifica
  * gia' inviata (contesto chiuso: pacchetto della funzione). Nulla fuori da questo perimetro.
  * ============================================================================ */
-const SYSTEM_G = 'Review CHANGES vs BRIEF and RULES (Rn). Lines: "@commit subject" then id|N new/M existing/D deleted|where|tags|path=>endpoint|rules|delta -old +new|^callers. N: find bugs. M: find regressions. Flag what contradicts BRIEF (viol). JSON only, only non-ok: {"r":[[id,"risk|viol|unsure","max 12 words IT"]],"ask":[id]}';
+const SYSTEM_G = 'Review CHANGES vs BRIEF/RULES (Rn). Lines: "@commit subject", then id|N new/M existing/D deleted|where|tags|path=>endpoint|rules|delta -old +new|^callers. N (new in this branch): only real bugs (null/undefined access, wrong logic), not missing checks. M (existed in reference): regressions, altered logic. Contradicts BRIEF: viol. JSON only, non-ok only: {"r":[[id,"risk|viol|unsure","max 12 words IT"]],"ask":[id]}';
 function parseGuided(text) {
   const m = text.match(/\{[\s\S]*\}/); const e = { r: [], ask: [] }; if (!m) return e;
   try {
