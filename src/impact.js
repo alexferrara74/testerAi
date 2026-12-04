@@ -177,7 +177,7 @@ export async function computeImpact({ repo, ref, items, hashOf, changedFiles, cf
         const defIdx = enc.type === 'fn' ? enc.line - 1 : -1;
         const body = defIdx >= 0 ? bodyRange(lines, defIdx, 40) : [];
         const self = enc.type === 'fn' ? enc.name : '';
-        const names = []; for (const m of body.slice(1).join('\n').matchAll(CALL_RE)) { const n = m[1]; if (n !== self && n.length >= 3 && !KEYWORDS.test(n) && !GENERIC.has(n) && !names.includes(n)) names.push(n); if (names.length >= 8) break; }
+        const names = []; if (o.callees) for (const m of body.slice(1).join('\n').matchAll(CALL_RE)) { const n = m[1]; if (n !== self && n.length >= 3 && !KEYWORDS.test(n) && !GENERIC.has(n) && !names.includes(n)) names.push(n); if (names.length >= 8) break; }
         const callees = [];
         for (const n of names) {
           if (callees.length >= 4) break;

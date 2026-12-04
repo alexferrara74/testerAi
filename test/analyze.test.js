@@ -286,7 +286,7 @@ test('AI sull\'impatto: contesto chiuso (solo funzione, callee, chiamanti, perco
     if (/Impact review/.test(sys)) { const ask = script.shift(); content = ask ? `{"v":"unsure","why":"serve il callee","ask":["${ask}"]}` : '{"v":"risk","why":"guardia rimossa: raggiungibile da POST /login","ask":[]}'; }
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { prompt_tokens: 90, completion_tokens: 10 } })); }); }).listen(0);
   const reset = () => fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
-  saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', apiKey: 'k' }, budget: { strategy: 'detailed', monthlyTokens: 5000, perAnalysisTokens: 1500, maxContextTokens: 900, maxOutputTokens: 40, maxCalls: 6, maxRounds: 1, cache: false }, privacy: { offline: false, sendCode: true, redactSecrets: true } });
+  saveConfig({ analysis: { impact: { callees: true } }, ai: { enabled: true, provider: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', apiKey: 'k' }, budget: { strategy: 'detailed', monthlyTokens: 5000, perAnalysisTokens: 1500, maxContextTokens: 900, maxOutputTokens: 40, maxCalls: 6, maxRounds: 1, cache: false }, privacy: { offline: false, sendCode: true, redactSecrets: true } });
   reset();
   const rep = await analyze({ repo: r4, branch: 'feat', base: 'main', useAI: true });
   const imp = seen.filter((x) => /Impact review/.test(x.sys));
@@ -385,6 +385,8 @@ test('analisi guidata dal documento: UNA chiamata compatta, solo regole pertinen
   const u = seen[0].usr;
   assert.match(u, /BRIEF Focus su sicurezza/); assert.match(u, /R1 .*login/i); assert.match(u, /C1\|M\|validate\.js:checkUser\|.*\|checkUser>login=>POST \/login\|R/);
   assert.ok(!/colore del logo|CSV|exportCsv/.test(u), 'regole/codice irrilevanti non inviati');
+  assert.match(u, /@[0-9a-f]{8} simplify/, 'modifiche raggruppate per commit con il suo oggetto');
+  assert.match(u, /\^login: checkUser\(u\)/, 'il chiamante diretto e la riga di chiamata');
   assert.ok(estimate(seen[0].sys + u) + seen[0].max <= 600, 'dentro il contesto');
   assert.ok(rep.ai.spent <= 500 && rep.ai.calls === 1, JSON.stringify(rep.ai));
   assert.ok(rep.findings.some((f) => f.rule === 'DOC-RULE' && /R1/.test(f.message)), 'violazione del documento');
@@ -502,5 +504,31 @@ test('con un prompt l\'AI valuta tutte le modifiche non banali (anche a basso ri
   // la checklist generata contiene anche voci superate, ma il report Markdown elenca solo i problemi
   assert.ok(rep.checklist.some((c) => c.status === 'pass'));
   const md = toMarkdown(rep); assert.ok(!/✅/.test(md.split('## Revisione')[0]), 'nessun controllo superato nell\'elenco');
+  srv.close(); saveConfig({ ai: { enabled: false } });
+});
+
+test('analisi per singolo commit: una voce per commit e funzione, raggruppate nel prompt; senza callees di default', async () => {
+  const r9 = path.join(tmp, 'repo9'); fs.mkdirSync(r9);
+  const h = (...a) => execFileSync('git', a, { cwd: r9, stdio: 'pipe' }).toString();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r9, f)), { recursive: true }); fs.writeFileSync(path.join(r9, f), t); };
+  h('init', '-q', '-b', 'main'); h('config', 'user.email', 't@t'); h('config', 'user.name', 't');
+  w('src/util.js', 'export function helperFn(u) {\n  return u;\n}\n');
+  w('src/pricing.js', 'import { helperFn } from "./util.js";\nexport function price(u) {\n  helperFn(u);\n  return u.base * 2;\n}\n');
+  w('src/order.js', 'import { price } from "./pricing.js";\nexport function order(u) {\n  return price(u) + 1;\n}\n');
+  w('src/checkout.js', 'import { price } from "./pricing.js";\nexport function checkout(u) {\n  return price(u);\n}\n');
+  h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
+  w('src/pricing.js', 'import { helperFn } from "./util.js";\nexport function price(u) {\n  helperFn(u);\n  return u.base * 3;\n}\n'); h('add', '.'); h('commit', '-qm', 'raise price multiplier');
+  w('src/pricing.js', 'import { helperFn } from "./util.js";\nexport function price(u) {\n  helperFn(u, "strict");\n  return u.base * 3;\n}\n'); h('add', '.'); h('commit', '-qm', 'make helper strict');
+  const seen = []; const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => b += c); req.on('end', () => { seen.push(JSON.parse(b).messages[1].content); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: '{"r":[],"ask":["C1"]}' } }], usage: { prompt_tokens: 120, completion_tokens: 8 } })); }); }).listen(0);
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
+  saveConfig({ analysis: { impact: { callees: false } }, ai: { enabled: true, provider: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', cache: false, perAnalysisTokens: 800, maxContextTokens: 700, maxOutputTokens: 80, maxCalls: 2, maxRounds: 1 }, privacy: { sendCode: true, sendDocs: true, offline: false } });
+  const rep = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'Aggiornare il calcolo del prezzo.' });
+  const items = rep.review.items.filter((i) => i.fn === 'price');
+  assert.equal(items.length, 2, 'una voce per commit'); assert.notEqual(items[0].commit, items[1].commit);
+  const first = seen[0];
+  const heads = first.match(/^@[0-9a-f]{8} .*$/gm) || []; assert.equal(heads.length, 2, first); assert.match(heads[0], /raise price multiplier/); assert.match(heads[1], /make helper strict/);
+  assert.match(first, /\^(order|checkout): return price\(u\)/, 'il metodo e i suoi chiamanti diretti'); assert.ok(/order: /.test(first) && /checkout: /.test(first), 'entrambi i chiamanti: ' + first);
+  // follow-up chiesto dal modello: pacchetto del metodo + chiamante, SENZA i metodi richiamati
+  assert.equal(seen.length, 2); assert.match(seen[1], /CTX[\s\S]*price/); assert.ok(!/helperFn\(u\) \{|CALLEES/.test(seen[1]), 'nessun callee: ' + seen[1]);
   srv.close(); saveConfig({ ai: { enabled: false } });
 });

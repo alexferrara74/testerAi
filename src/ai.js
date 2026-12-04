@@ -230,7 +230,7 @@ export async function listModels(ai) {
  * con percorso fino all'endpoint). L'AI elenca solo cio' che NON e' ok. Un solo follow-up opzionale su UNA modifica
  * gia' inviata (contesto chiuso: pacchetto della funzione). Nulla fuori da questo perimetro.
  * ============================================================================ */
-const SYSTEM_G = 'Review code CHANGES (id|kind N=new code M=existing code modified D=deleted|where|tags|path=>endpoint|rules|delta -before +after) against BRIEF and RULES (ids Rn). BRIEF = what the work should achieve: flag changes that contradict it or are unrelated to it (viol). N: look for bugs and errors; M: look for regressions versus the before. JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
+const SYSTEM_G = 'Review code CHANGES, grouped by commit (@hash subject; judge each commit against its intent) (id|kind N=new code M=existing code modified D=deleted|where|tags|path=>endpoint|rules|delta -before +after|^caller: call line) against BRIEF and RULES (ids Rn). BRIEF = what the work should achieve: flag changes that contradict it or are unrelated to it (viol). N: look for bugs and errors; M: look for regressions versus the before. JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
 function parseGuided(text) {
   const m = text.match(/\{[\s\S]*\}/); const e = { r: [], ask: [] }; if (!m) return e;
   try {
@@ -238,7 +238,8 @@ function parseGuided(text) {
     return { r: arr(j.r ?? j.results).map((x) => (Array.isArray(x) ? { id: String(x[0]), v: String(x[1] || 'unsure'), why: String(x[2] || '').slice(0, 200) } : { id: String(x.id), v: String(x.v || 'unsure'), why: String(x.why || '').slice(0, 200) })).filter((x) => ['risk', 'viol', 'unsure'].includes(x.v)), ask: arr(j.ask ?? j.a).map(String).slice(0, 1) };
   } catch { return e; }
 }
-export const changeLine = (c, withRules = true, withDelta = true) => `${c.id}|${c.k || 'M'}|${c.where}|${c.tags.join(',')}|${c.route || '-'}${withRules && c.rules?.length ? '|' + c.rules.join(',') : ''}${withDelta && c.delta ? '|' + c.delta : ''}`;
+export const changeLine = (c, withRules = true, withDelta = true, withCaller = true) => `${c.id}|${c.k || 'M'}|${c.where}|${c.tags.join(',')}|${c.route || '-'}${withRules && c.rules?.length ? '|' + c.rules.join(',') : ''}${withDelta && c.delta ? '|' + c.delta : ''}${withCaller && withDelta && c.caller ? '|^' + c.caller : ''}`;
+const commitHeader = (c) => `@${c.commit || '-'} ${String(c.subject || '').slice(0, 40)}`.trim();
 
 /** rules: tutte le regole del documento; brief: testo del box; changes ordinate per priorita'. */
 export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
@@ -251,10 +252,17 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
   const brf = docsOk ? briefText(brief, Math.min(budget.docTokens, Math.floor(r0 * 0.25))) : '';
   const picked = docsOk ? pickRules(rules, changes, Math.min(budget.docTokens, Math.floor(r0 * 0.4))) : (changes.forEach((c) => { c.rules = []; }), []);
   const head = (brf ? `BRIEF ${brf}\n` : '') + (picked.length ? 'RULES\n' + picked.map((r) => `${r.id} ${r.text}`).join('\n') + '\n' : '');
-  const lines = []; let used = estimate(head) + 3;
-  for (const c of changes) { // prima/dopo (delta) solo se c'e' budget e il codice puo' uscire; altrimenti la riga compatta
-    let l = changeLine(c, true, !metaOnly), t = estimate(l) + 1; if (used + t > r0) { l = changeLine(c, true, false); t = estimate(l) + 1; c.delta = ''; }
-    if (used + t > r0) continue; lines.push(l); res.sent.add(c.id); used += t; }
+  // Si sceglie per priorita' dentro il budget, poi si stampa raggruppato per COMMIT (intestazione una volta sola).
+  const chosen = []; const hdrDone = new Set(); let used = estimate(head) + 3;
+  for (const c of changes) {
+    const variants = metaOnly ? [changeLine(c, true, false)] : [changeLine(c, true, true, true), changeLine(c, true, true, false), changeLine(c, true, false)];
+    const hdr = hdrDone.has(c.commit) ? 0 : estimate(commitHeader(c)) + 1; let picked = null;
+    for (const [vi, l] of variants.entries()) { const t = estimate(l) + 1 + hdr; if (used + t <= r0) { picked = { c, l, t }; if (vi > 0) { if (vi >= 1) c.caller = vi >= 2 ? '' : c.caller; if (vi >= 2) c.delta = ''; if (vi === 1) c.caller = ''; } break; } }
+    if (!picked) continue; chosen.push(picked); used += picked.t; hdrDone.add(c.commit); res.sent.add(c.id);
+  }
+  chosen.sort((a, b) => (a.c.ci ?? 0) - (b.c.ci ?? 0) || a.c.id.localeCompare(b.c.id, undefined, { numeric: true }));
+  const lines = []; let lastCommit = null;
+  for (const { c, l } of chosen) { if (c.commit !== lastCommit) { lines.push(commitHeader(c)); lastCommit = c.commit; } lines.push(l); }
   res.skipped = changes.length - res.sent.size; res.rulesUsed = picked.filter((r) => changes.some((c) => res.sent.has(c.id) && c.rules.includes(r.id)));
   if (!lines.length) { res.errors.push(changes.length ? 'Nessuna modifica entra nel budget di token' : 'Nessuna modifica non banale da valutare: l\'AI non è stata chiamata'); return res; }
   try {

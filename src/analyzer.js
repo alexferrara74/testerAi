@@ -211,10 +211,10 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     for (const it of review.items) {
       if (it.state === 'superseded' || it.level === 'trivial') continue;
       const tags = it.tags.filter((t) => t.sev !== 'none').sort((a, b) => SEV[b.sev] - SEV[a.sev]); const im = it.impact; const pk = packOf.get(it.id);
-      const key = pk ? pk.key : it.file + '|' + (im?.fn || it.newStart);
+      const key = it.commit + '|' + (pk ? pk.key : it.file + '|' + (it.fn || im?.fn || it.newStart)); // una voce per commit e per funzione
       let g = groups.get(key);
       if (!g) { const rm = it.lines.find((l) => l.k === '-' && l.t.trim()), ad = it.lines.find((l) => l.k === '+' && l.t.trim()); const cz = (x) => (x ? x.t.trim().replace(/\s+/g, ' ').slice(0, 55) : '');
-        g = { where: `${path.basename(it.file)}:${it.fn || im?.fn || 'L' + (it.newStart || 1)}`, k: { new: 'N', 'new-file': 'N', removed: 'D', 'removed-file': 'D' }[it.kind] || 'M', delta: `${rm ? '-' + cz(rm) : ''}${ad ? ' +' + cz(ad) : ''}`.trim(), file: it.file, line: it.newStart, commit: it.commit, tags: [], itemIds: [], findingIds: [], priority: 0, route: '', idents: [], pack: pk }; groups.set(key, g); }
+        g = { where: `${path.basename(it.file)}:${it.fn || im?.fn || 'L' + (it.newStart || 1)}`, k: { new: 'N', 'new-file': 'N', removed: 'D', 'removed-file': 'D' }[it.kind] || 'M', delta: `${rm ? '-' + cz(rm) : ''}${ad ? ' +' + cz(ad) : ''}`.trim(), file: it.file, line: it.newStart, commit: it.commit, ci: commits.findIndex((c) => c.short === it.commit), subject: (commits.find((c) => c.short === it.commit)?.subject || '').replace(/\s+/g, ' '), caller: it.kind === 'modified' && pk?.callers?.length ? pk.callers.slice(0, 3).map((x) => `${x.name}: ${String(x.callText || '').replace(/\s+/g, ' ').slice(0, 40)}`).join(' ^') : '', tags: [], itemIds: [], findingIds: [], priority: 0, route: '', idents: [], pack: pk }; groups.set(key, g); }
       g.itemIds.push(it.id);
       for (const t of tags) if (!g.tags.includes(t.id) && g.tags.length < 3) g.tags.push(t.id);
       g.priority = Math.max(g.priority, tags[0] ? TW[tags[0].sev] : 0, im?.risk ? TW[im.risk] : 0);
