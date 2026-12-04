@@ -58,7 +58,7 @@ function parseReply(text) {
 }
 
 /* ---------- budget condiviso tra triage e revisione d'impatto ---------- */
-export const newUsage = (cfg) => ({ calls: 0, cached: 0, estIn: 0, estOut: 0, in: 0, out: 0, spent: 0, monthlyLimit: cfg.budget.monthlyTokens, monthlyUsedBefore: readUsage().used });
+export const newUsage = (cfg) => ({ aiu: 0, calls: 0, cached: 0, estIn: 0, estOut: 0, in: 0, out: 0, spent: 0, monthlyLimit: cfg.budget.monthlyTokens, monthlyUsedBefore: readUsage().used });
 export const leftTokens = (cfg, u) => Math.min(cfg.budget.perAnalysisTokens - u.spent, remaining(cfg.budget.monthlyTokens));
 
 /** Crea la funzione di chiamata: redazione segreti, cache, tetti per analisi/mese, contabilita' reale. */
@@ -76,7 +76,8 @@ function makeAsk(cfg, usage, system, parse, outTokens) {
     const real = (r.tin || 0) + (r.tout || 0);
     const spent = real || (sysTokens + estimate(user) + estimate(r.text));
     usage.spent += spent; usage.estOut += estimate(r.text); usage.in += r.tin || 0; usage.out += r.tout || 0;
-    record(spent, note);
+    if (r.aiu) usage.aiu = (usage.aiu || 0) + r.aiu;
+    record(spent, note, r.aiu || 0);
     const parsed = parse(r.text);
     if (budget.cache) { c[key] = parsed; saveCache(); }
     return parsed;

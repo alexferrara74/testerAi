@@ -65,7 +65,7 @@ export function createServer() {
         return send(res, 200, { ...b, suggestedBase: d?.base || null });
       }
       if (req.method === 'PUT' && u.pathname === '/api/usage') setUsed((await readBody(req)).used);
-      if ((req.method === 'GET' || req.method === 'PUT') && u.pathname === '/api/usage') { const u2 = readUsage(), lim = loadConfig().budget.monthlyTokens; return send(res, 200, { month: u2.month, used: u2.used, limit: lim, remaining: Math.max(0, lim - u2.used), calls: u2.calls }); }
+      if ((req.method === 'GET' || req.method === 'PUT') && u.pathname === '/api/usage') { const u2 = readUsage(), lim = loadConfig().budget.monthlyTokens; return send(res, 200, { month: u2.month, used: u2.used, limit: lim, remaining: Math.max(0, lim - u2.used), calls: u2.calls, aiu: u2.aiu || 0 }); }
       if (req.method === 'GET' && u.pathname === '/api/privacy') {
         const mask = (x) => (x ? x.replace(/\/\/[^@/]*@/, '//***@') : ''); const pe = process.env;
         return send(res, 200, { ...allowedDestinations(), proxyEnv: mask(pe.HTTPS_PROXY || pe.https_proxy || pe.HTTP_PROXY || pe.http_proxy || ''), caEnv: pe.NODE_EXTRA_CA_CERTS || '', dataDir: (await import('./config.js')).DATA, log: readEgressLog(50) });

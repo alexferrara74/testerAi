@@ -19,7 +19,7 @@ document.querySelectorAll('.nav[data-v]').forEach((b) => b.onclick = () => { if 
 async function quota() {
   try { const u = await api('/api/usage'); const p = Math.min(100, u.used / u.limit * 100);
     $('gMonth').textContent = u.month; $('gBar').style.width = p + '%'; $('gBar').style.background = p > 85 ? 'var(--crit)' : p > 60 ? 'var(--high)' : '';
-    $('gTxt').textContent = `${u.used} / ${u.limit} usati · ${u.remaining} residui`; $('aiHint').textContent = `Residuo mese: ${u.remaining} token. Senza AI il costo è 0.`;
+    $('gTxt').textContent = `${u.used} / ${u.limit} usati · ${u.remaining} residui${u.aiu ? ` · Copilot: ${u.aiu} unità AI` : ''}`; $('aiHint').textContent = `Residuo mese: ${u.remaining} token. Senza AI il costo è 0.`;
     if ($('quota')) $('quota').textContent = `${u.used}/${u.limit}`; if ($('u_used')) $('u_used').value = u.used; } catch {}
 }
 quota();
@@ -155,7 +155,7 @@ function pOv() {
   <div class="grid g3">
    <div class="card"><h3>Per categoria</h3>${Object.entries(CATS).map(([k, n]) => `<div class="row" style="margin:6px 0"><span class="grow">${n}</span><b>${catN[k] || 0}</b></div>`).join('')}</div>
    <div class="card"><h3>Commit più rischiosi</h3>${topC.length ? topC.map((c) => `<div style="margin:6px 0"><span class="mono">${c.short}</span> ${esc(c.subject)} <span class="tag ${c.analysis.risk >= 8 ? 'critical' : c.analysis.risk >= 4 ? 'high' : 'medium'}">${c.analysis.risk}</span></div>`).join('') : '<div class="hint">Nessun commit a rischio 👍</div>'}</div>
-   <div class="card"><h3>Token AI</h3>${r.ai.used ? `<b style="font-size:24px">${r.ai.spent}</b> <span class="hint">spesi · mese ${r.ai.monthlyUsedBefore + r.ai.spent}/${r.ai.monthlyLimit}</span><div class="hint">${r.ai.calls} chiamate (${r.ai.cached} da cache) · ${r.ai.skipped} elementi non inviati${r.ai.guided ? ` · analisi guidata: ${r.ai.guided.sent}/${r.ai.guided.changes} modifiche, ${r.ai.guided.rulesUsed.length}/${r.ai.guided.rulesTotal} regole usate${r.ai.guided.brief ? ', note incluse' : ''}` : ''}${r.ai.impactReviewed ? ` · ${r.ai.impactReviewed} impatti valutati a contesto chiuso` : ''}</div>${r.ai.errors.length ? `<div class="hint" style="color:var(--high)">⚠ ${esc(r.ai.errors.join('; '))}</div>` : ''}` : `<b style="font-size:24px">0</b> <div class="hint">${esc(r.ai.note || 'AI non usata')}</div>`}</div>
+   <div class="card"><h3>Token AI</h3>${r.ai.used ? `<b style="font-size:24px">${r.ai.spent}</b> <span class="hint">token · mese ${r.ai.monthlyUsedBefore + r.ai.spent}/${r.ai.monthlyLimit}${r.ai.aiu ? ` · <b>${r.ai.aiu}</b> unità AI Copilot` : ''}</span><div class="hint">${r.ai.calls} chiamate (${r.ai.cached} da cache) · ${r.ai.skipped} elementi non inviati${r.ai.guided ? ` · analisi guidata: ${r.ai.guided.sent}/${r.ai.guided.changes} modifiche, ${r.ai.guided.rulesUsed.length}/${r.ai.guided.rulesTotal} regole usate${r.ai.guided.brief ? ', note incluse' : ''}` : ''}${r.ai.impactReviewed ? ` · ${r.ai.impactReviewed} impatti valutati a contesto chiuso` : ''}</div>${r.ai.errors.length ? `<div class="hint" style="color:var(--high)">⚠ ${esc(r.ai.errors.join('; '))}</div>` : ''}` : `<b style="font-size:24px">0</b> <div class="hint">${esc(r.ai.note || 'AI non usata')}</div>`}</div>
   </div>
   <div class="card"><h3>Checklist · ${done}/${r.checklist.length} verificate</h3><div class="row">${r.checklist.map((c) => `<span class="ico ${c.status}" title="${esc(c.title)}">${ICON[c.status]}</span>`).join('')}</div></div>`;
 }

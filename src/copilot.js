@@ -137,7 +137,7 @@ export async function copilotModels(cfg) {
 export async function copilotChat(cfg, system, user) {
   const c = await getClient(cfg); const ai = cfg.ai;
   if (!ai.model) throw new Error('Scegli un modello (pulsante «Carica modelli»).');
-  let session; const usage = { in: 0, out: 0 };
+  let session; const usage = { in: 0, out: 0, nano: 0, seen: 0 };
   try {
     session = await c.createSession({
       model: ai.model,
@@ -151,9 +151,9 @@ export async function copilotChat(cfg, system, user) {
       git: { enableHostGitOperations: false },
       workingDirectory: path.join(DATA, 'copilot'),                   // cartella vuota e privata, mai il repository
     });
-    session.on((ev) => { if (ev?.type === 'assistant.usage') { usage.in += ev.data?.inputTokens || 0; usage.out += ev.data?.outputTokens || 0; } });
+    session.on((ev) => { if (ev?.type === 'assistant.usage') { usage.in += ev.data?.inputTokens || 0; usage.out += ev.data?.outputTokens || 0; const n = ev.data?.copilotUsage?.totalNanoAiu; if (typeof n === 'number') { usage.nano += n; usage.seen++; } } });
     const r = await session.sendAndWait({ prompt: user }, ai.timeoutMs || 60000);
-    return { text: r?.data?.content || '', tin: usage.in || undefined, tout: usage.out || undefined };
+    return { text: r?.data?.content || '', tin: usage.in || undefined, tout: usage.out || undefined, aiu: usage.seen ? usage.nano / 1e9 : undefined }; // unita' AI riportate dall'SDK (nano-AIU / 1e9)
   } catch (e) { throw explain(e); }
   finally { try { await session?.disconnect(); } catch { /* ignora */ } }
 }

@@ -13,10 +13,10 @@ export function readUsage() {
   return u;
 }
 export function remaining(monthly) { return Math.max(0, monthly - readUsage().used); }
-export function record(tokens, note) {
+export function record(tokens, note, aiu = 0) {
   const u = readUsage();
-  u.used += tokens; u.calls++;
-  u.log = [...(u.log || []), { t: new Date().toISOString(), tokens, note }].slice(-50);
+  u.used += tokens; u.calls++; u.aiu = Math.round(((u.aiu || 0) + aiu) * 1e6) / 1e6; // unita' AI Copilot (se riportate dall'SDK)
+  u.log = [...(u.log || []), { t: new Date().toISOString(), tokens, aiu, note }].slice(-50);
   fs.mkdirSync(DATA, { recursive: true });
   fs.writeFileSync(FILE(), JSON.stringify(u));
   return u;

@@ -181,14 +181,14 @@ test('provider GitHub Copilot via SDK ufficiale: token dal FE, contesto chiuso s
   class FakeClient {
     constructor(o) { seen.clientOpts = o; } async start() { seen.started++; } async stop() {} async forceStop() {}
     async listModels() { return [{ id: 'gpt-4o', name: 'GPT-4o' }, { id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }]; }
-    async createSession(o) { seen.sessionOpts = o; const hs = []; return { on: (h) => hs.push(h), sendAndWait: async (m) => { seen.prompt = m.prompt; hs.forEach((h) => h({ type: 'assistant.usage', data: { inputTokens: 120, outputTokens: 12 } })); return { data: { content: '{"b":[],"f":[],"a":[]}' } }; }, disconnect: async () => { seen.disconnected++; } }; }
+    async createSession(o) { seen.sessionOpts = o; const hs = []; return { on: (h) => hs.push(h), sendAndWait: async (m) => { seen.prompt = m.prompt; hs.forEach((h) => h({ type: 'assistant.usage', data: { inputTokens: 120, outputTokens: 12, copilotUsage: { totalNanoAiu: 2500000000 } } })); return { data: { content: '{"b":[],"f":[],"a":[]}' } }; }, disconnect: async () => { seen.disconnected++; } }; }
   }
   const fake = { CopilotClient: FakeClient, CopilotRequestHandler: FakeHandler, RuntimeConnection: { forInProcess: (o) => ({ kind: 'in-process', ...o }) } };
   setSdkLoader(async () => fake);
   const set = (ai) => { saveConfig({ ai: { enabled: true, provider: 'copilot', model: 'gpt-4o', apiKey: 'github_pat_abc123', ...ai }, privacy: { offline: false, proxyUrl: '' } }); return loadConfig().ai; };
   const ai = set({});
   const r = await callModel(ai, 'SYS PROMPT', 'USER PROMPT', 20);
-  assert.equal(r.text, '{"b":[],"f":[],"a":[]}'); assert.equal(r.tin, 120); assert.equal(r.tout, 12);
+  assert.equal(r.text, '{"b":[],"f":[],"a":[]}'); assert.equal(r.tin, 120); assert.equal(r.tout, 12); assert.equal(r.aiu, 2.5, 'unita AI riportate dall\'SDK (nano-AIU/1e9)');
   // accesso: SOLO il token del FE, nessun login/ambiente locale; nessuna funzione ambientale
   assert.equal(seen.clientOpts.mode, 'empty'); assert.deepEqual(seen.clientOpts.github, { token: 'github_pat_abc123', useLoggedInUser: false });
   assert.ok(seen.clientOpts.runtime.baseDirectory.startsWith(DATA), 'stato SDK fuori dal progetto');
