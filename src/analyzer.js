@@ -223,7 +223,9 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
       if (im?.findingId && !g.findingIds.includes(im.findingId)) { g.findingIds.push(im.findingId); linked.add(im.findingId); }
       g.idents.push(...words(it.lines.filter((l) => l.k === '+').map((l) => l.t).join(' ')).slice(0, 8));
     }
-    const changes = [...groups.values()].filter((g) => g.priority >= 20 || g.route).sort((a, b) => b.priority - a.priority).slice(0, 40);
+    // errori certi e deterministici (sintassi, divieti del documento) non servono all'AI: niente token spesi per confermarli
+    const certainOnly = (g) => !g.route && g.tags.length > 0 && g.tags.every((t) => /^(SYNTAX-ERROR|DOC-FORBIDDEN)$/.test(t));
+    const changes = [...groups.values()].filter((g) => (g.priority >= 20 || g.route) && !certainOnly(g)).sort((a, b) => b.priority - a.priority).slice(0, 40);
     for (const f of findings) if (f.rule.startsWith('REG-') && f.file && !linked.has(f.id) && f.rule !== 'REG-IMPACT' && SEV[f.severity] >= 3) changes.push({ where: `${path.basename(f.file)}:${(f.code || '').slice(0, 30)}`, file: f.file, line: f.line, commit: f.commit, tags: [f.rule.toLowerCase()], itemIds: [], findingIds: [f.id], priority: TW[f.severity], route: '', idents: words(f.message).slice(0, 8) });
     changes.sort((a, b) => b.priority - a.priority); changes.forEach((c, i) => { c.id = 'C' + (i + 1); });
     try {
@@ -233,7 +235,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
         if (!gr.sent.has(c.id)) continue;
         const v = gr.results.get(c.id); const verdict = v ? v.v : 'ok';
         const rtexts = c.rules.map((id) => dist.rules.find((r) => r.id === id)).filter(Boolean);
-        for (const fid of c.findingIds) { const f = byFid.get(fid); if (f) { f.ai = verdict === 'risk' || verdict === 'viol' ? 'confermato' : verdict === 'unsure' ? 'incerto' : 'nessun problema segnalato'; f.aiNote = v?.why || ''; } }
+        for (const fid of c.findingIds) { const f = byFid.get(fid); if (!f) continue; if (verdict === 'ok' && f.level === 'error') continue; /* un errore certo non viene smentito dal silenzio dell'AI */ f.ai = verdict === 'risk' || verdict === 'viol' ? 'confermato' : verdict === 'unsure' ? 'incerto' : 'nessun problema segnalato'; f.aiNote = v?.why || ''; }
         for (const iid of c.itemIds) { const it = review.items.find((x) => x.id === iid); if (it) { it.ai = { v: verdict, why: v?.why || '', rules: c.rules }; if (it.impact) it.impact.ai = it.ai; } }
         if (verdict === 'viol') add({ source: 'ai', rule: 'DOC-RULE', category: 'regression', severity: 'high', file: c.file, line: c.line, commit: c.commit, message: `Possibile violazione del documento (${c.rules.join(', ') || 'regole'}): ${rtexts[0]?.text || ''}${v?.why ? ' — ' + v.why : ''}`.slice(0, 400), ai: 'confermato' });
         else if (verdict === 'risk' && !c.findingIds.length) add({ source: 'ai', rule: 'AI-IMPACT', category: 'regression', severity: 'medium', file: c.file, line: c.line, commit: c.commit, message: `Rischio segnalato dall'AI su «${c.where}»: ${v?.why || ''}`, ai: 'confermato' });
@@ -390,7 +392,7 @@ export function toMarkdown(r) {
     for (const c of r.commits) {
       const its = r.review.items.filter((i) => i.commit === c.short && i.state !== 'superseded'); if (!its.length) continue;
       L.push('', `### ${c.short} ${c.subject}`);
-      for (const i of its) L.push(`- [${i.state === 'aware' ? 'x' : ' '}] ${i.level === 'problem' ? '❌' : i.level === 'trivial' ? '·' : '👁️'} \`${i.file}:${i.newStart}\` ${i.state === 'fix' ? '**DA FIXARE** ' : ''}${i.tags.filter((t) => t.sev !== 'none').map((t) => t.label).join('; ') || 'modifica banale'}`);
+      for (const i of its) L.push(`- [${i.state === 'aware' ? 'x' : ' '}] ${i.level === 'problem' ? '❌' : i.level === 'trivial' ? '·' : '👁️'} \`${i.file}:${i.newStart}\` ${i.state === 'fix' ? '**DA FIXARE** ' : ''}${i.tags.filter((t) => t.sev !== 'none').map((t) => t.label).join('; ') || 'modifica banale'}${i.explain ? `\n  - ${i.explain}` : ''}${i.aiExplain ? `\n  - AI: ${i.aiExplain.does} (${i.aiExplain.delta})` : ''}`);
     }
   }
   L.push('', '## Modifiche rispetto a ' + r.base, '', '| Stato | File | + | - |', '|---|---|---|---|');

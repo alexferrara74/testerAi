@@ -112,10 +112,11 @@ function score(s) {
 }
 
 /* ---------- report ---------- */
-let R = null, tab = 'rv', rvF = 'todo', rvQ = '', rvOpen = {}, tab0 = 1, selFile = null, fSev = 'all', fCat = 'all', fQ = '', fSt = 'all', fFQ = '';
-const CATS = { security: '🔒 Sicurezza', error: '🐞 Errori', regression: '↩ Regressioni', quality: '🧹 Qualità' };
+let R = null, tab = 'rv', rvF = 'todo', rvQ = '', rvOpen = {}, fLvl = 'all', tab0 = 1, selFile = null, fSev = 'all', fCat = 'all', fQ = '', fSt = 'all', fFQ = '';
+const CATS = { syntax: '⌨ Sintassi', logic: '🧠 Logica', doc: '📑 Documento', security: '🔒 Sicurezza', error: '🐞 Errori', regression: '↩ Regressioni', quality: '🧹 Qualità' };
+const LVL = { error: ['ERRORE', 'critical'], warning: ['WARNING', 'medium'], info: ['INFO', 'info'] };
 const ICON = { pass: '✔', warn: '!', fail: '✕', manual: '👁' };
-async function showReport(id) { R = await api('/api/reports/' + id); tab = 'rv'; selFile = null; rvF = 'todo'; rvQ = ''; rvOpen = {}; fSev = fCat = fSt = 'all'; fQ = fFQ = ''; $('repList').innerHTML = ''; drawReport(); }
+async function showReport(id) { R = await api('/api/reports/' + id); tab = 'rv'; selFile = null; rvF = 'todo'; rvQ = ''; rvOpen = {}; fSev = fCat = fSt = fLvl = 'all'; fQ = fFQ = ''; $('repList').innerHTML = ''; drawReport(); }
 function drawReport() {
   const r = R, s = r.summary, sc = score(s), done = r.checklist.filter((c) => c.checked).length;
   const rs = r.review?.stats || { total: 0, toDecide: 0 }; const tabs = [['rv', 'Revisione', `${rs.total - rs.toDecide}/${rs.total}`], ['im', 'Impatto', (r.impact?.endpoints || []).length], ['ov', 'Panoramica'], ['fl', 'Modifiche', s.files], ['cm', 'Commit', s.commits], ['fd', 'Segnalazioni', s.findings], ['dp', 'Dipendenze', (r.deps || []).length], ['ck', 'Checklist', `${done}/${r.checklist.length}`]];
@@ -144,7 +145,7 @@ function pOv() {
   $('pane').innerHTML = `
   <div class="grid g2">
    <div class="card row" style="gap:22px"><div class="ring" style="--v:${sc.v};--c:${sc.c}"><div><div><b>${sc.v}</b><br><small>salute</small></div></div></div>
-    <div class="grow"><h3 style="margin-bottom:4px">Esito</h3><div class="hint">${s.findings} segnalazioni su ${s.files} file e ${s.commits} commit.</div>
+    <div class="grow"><h3 style="margin-bottom:4px">Esito</h3><div class="hint"><b style="color:var(--crit)">${s.byLevel?.error || 0} errori</b> · <b style="color:var(--med)">${s.byLevel?.warning || 0} warning</b> · ${s.byLevel?.info || 0} info — su ${s.files} file e ${s.commits} commit.</div>
      <div class="stack">${['critical', 'high', 'medium', 'low', 'info'].map((k) => `<i style="width:${(s.bySeverity[k] || 0) / tot * 100}%;background:${COL[k]}" title="${k}"></i>`).join('')}</div>
      <div class="row">${['critical', 'high', 'medium', 'low', 'info'].map((k) => s.bySeverity[k] ? `<span class="tag ${k}">${k} ${s.bySeverity[k]}</span>` : '').join('')}</div></div></div>
    <div class="card"><h3>Modifiche vs ${esc(r.base)}</h3><div class="grid g4">
@@ -180,11 +181,13 @@ function pCommits() {
 }
 function pFind() {
   const r = R, q = fQ.toLowerCase();
-  const list = r.findings.filter((f) => (fSev === 'all' || f.severity === fSev) && (fCat === 'all' || f.category === fCat) && (`${f.file} ${f.message} ${f.rule}`).toLowerCase().includes(q));
+  const list = r.findings.filter((f) => (fLvl === 'all' || f.level === fLvl) && (fSev === 'all' || f.severity === fSev) && (fCat === 'all' || f.category === fCat) && (`${f.file} ${f.message} ${f.rule}`).toLowerCase().includes(q));
   $('pane').innerHTML = `<div class="row" style="margin-bottom:8px"><input class="grow" id="fq" placeholder="Cerca per file, regola, testo…" value="${esc(fQ)}"></div>
+  <div class="row" style="margin-bottom:8px">${[['all', 'Tutti'], ['error', 'Errori'], ['warning', 'Warning'], ['info', 'Info']].map(([k, n]) => `<button class="chip ${fLvl === k ? 'on' : ''}" data-lvl="${k}">${n}${k !== 'all' ? ' ' + (r.summary.byLevel?.[k] || 0) : ''}</button>`).join('')}</div>
   <div class="row" style="margin-bottom:12px">${['all', 'critical', 'high', 'medium', 'low', 'info'].map((k) => `<button class="chip ${fSev === k ? 'on' : ''}" data-sev="${k}">${k === 'all' ? 'Tutte' : k}</button>`).join('')}<span class="hint">|</span>${['all', ...Object.keys(CATS)].map((k) => `<button class="chip ${fCat === k ? 'on' : ''}" data-cat="${k}">${k === 'all' ? 'Tutte le categorie' : CATS[k]}</button>`).join('')}</div>
-  <div class="card">${list.map((f) => `<div class="item"><span class="tag ${f.severity}" style="height:fit-content">${f.severity}</span><div class="grow"><div>${esc(f.message)}</div><div class="hint mono">${esc(f.file)}${f.line ? ':' + f.line : ''} · ${esc(f.rule)}${f.commit ? ' · commit ' + esc(f.commit) : ''}</div>${f.code ? `<div class="code mono">${esc(f.code)}</div>` : ''}${f.ai ? `<div class="hint">🤖 AI: ${esc(f.ai)}${f.aiNote ? ' – ' + esc(f.aiNote) : ''}</div>` : ''}</div></div>`).join('') || '<div class="empty">Nessuna segnalazione con questi filtri 🎉</div>'}</div>`;
+  <div class="card">${list.map((f) => `<div class="item"><span class="tag ${(LVL[f.level] || LVL.info)[1]}" style="height:fit-content">${(LVL[f.level] || LVL.info)[0]}</span><div class="grow"><div>${esc(f.message)}</div><div class="hint mono">${esc(f.file)}${f.line ? ':' + f.line : ''} · ${esc(f.rule)}${f.commit ? ' · commit ' + esc(f.commit) : ''}</div>${f.code ? `<div class="code mono">${esc(f.code)}</div>` : ''}${f.ai ? `<div class="hint">🤖 AI: ${esc(f.ai)}${f.aiNote ? ' – ' + esc(f.aiNote) : ''}</div>` : ''}</div></div>`).join('') || '<div class="empty">Nessuna segnalazione con questi filtri 🎉</div>'}</div>`;
   $('fq').oninput = (e) => { fQ = e.target.value; const p = e.target.selectionStart; pFind(); $('fq').focus(); $('fq').setSelectionRange(p, p); };
+  $('pane').querySelectorAll('[data-lvl]').forEach((c) => c.onclick = () => { fLvl = c.dataset.lvl; pFind(); });
   $('pane').querySelectorAll('[data-sev]').forEach((c) => c.onclick = () => { fSev = c.dataset.sev; pFind(); });
   $('pane').querySelectorAll('[data-cat]').forEach((c) => c.onclick = () => { fCat = c.dataset.cat; pFind(); });
 }
@@ -234,6 +237,7 @@ function pReview() {
   $('pane').querySelectorAll('[data-ct]').forEach((c) => c.onclick = (e) => { if (e.target.closest('button')) return; rvOpen[c.dataset.ct] = rvOpen[c.dataset.ct] === false; pReview(); });
   $('pane').querySelectorAll('[data-all]').forEach((b) => b.onclick = () => { const its = active.filter((i) => i.commit === b.dataset.all && i.level !== 'problem' && i.state === 'open'); if (!its.length) return toast('Restano solo problemi: decidili uno per uno'); decide(its.map((i) => i.key), 'aware'); });
   $('pane').querySelectorAll('[data-act]').forEach((b) => b.onclick = () => decide([b.dataset.k], b.dataset.act));
+  $('pane').querySelectorAll('[data-ex]').forEach((b) => b.onclick = () => explainAi(all.find((x) => x.key === b.dataset.ex)));
   $('rvTriv').onclick = () => { const its = active.filter((i) => i.level === 'trivial' && i.state === 'open'); its.length ? decide(its.map((i) => i.key), 'aware') : toast('Nessuna voce banale da decidere'); };
   if ($('rvCopy')) $('rvCopy').onclick = () => { navigator.clipboard?.writeText(fixes.map((i) => `- [ ] ${i.file}:${i.newStart} (${i.commit}) ${i.tags.filter((t) => t.sev !== 'none').map((t) => t.label).join('; ')}`).join('\n')); toast('TODO copiato'); };
   $('rvRe').onclick = async () => { $('rvRe').disabled = true; toast('Ri-analisi in corso…'); try { const { job } = await post('/api/analyze', { path: r.repo, branch: r.branch, base: r.base, useAI: false }); for (;;) { await new Promise((x) => setTimeout(x, 500)); const j = await api('/api/jobs/' + job); if (j.status === 'error') throw new Error(j.error); if (j.status === 'done') { await showReport(j.reportId); toast('Ri-analisi completata'); break; } } } catch (e) { toast('❌ ' + e.message); $('rvRe').disabled = false; } };
@@ -248,17 +252,27 @@ function impactBlock(i) {
    ${m.ai && !i.ai ? `<div style="margin-top:6px">🤖 <span class="tag ${m.ai.v === 'risk' ? 'high' : m.ai.v === 'ok' ? 'low' : 'medium'}">${m.ai.v === 'risk' ? 'rischio confermato' : m.ai.v === 'ok' ? 'nessun rischio' : 'incerto'}</span> <span class="hint">${esc(m.ai.why)}</span></div>` : ''}
    ${m.untouched.length ? `<div class="hint">Chiamanti non toccati dal branch: <span class="mono">${m.untouched.slice(0, 4).map(esc).join(', ')}</span></div>` : ''}${m.tests.length ? `<div class="hint">Test: <span class="mono">${m.tests.slice(0, 3).map(esc).join(', ')}</span></div>` : ''}</div>`;
 }
+const KIND = { modified: ['♻ Esistente — modificato', 'medium'], new: ['🆕 Nuovo', 'low'], 'new-file': ['🆕 File nuovo', 'low'], removed: ['🗑 Eliminato', 'high'], 'removed-file': ['🗑 File eliminato', 'high'], module: ['♻ Livello modulo', 'medium'], file: ['📄 File', 'info'] };
+async function explainAi(i) {
+  $('pane').querySelector(`[data-ex="${i.key}"]`).disabled = true; toast('Spiegazione in corso…');
+  try { const r = await post(`/api/reports/${R.id}/explain`, { key: i.key }); i.aiExplain = r; quota(); drawReport(); } catch (e) { toast('❌ ' + e.message); drawReport(); }
+}
 function item(i) {
   const [lvl, cls] = LV[i.level], real = i.tags.filter((t) => t.sev !== 'none'), open = i.level !== 'trivial';
+  const [kl, kc] = KIND[i.kind] || KIND.modified;
   const stCls = i.state === 'aware' ? 'var(--ok)' : i.state === 'fix' ? 'var(--high)' : 'var(--bd)';
+  const ex = i.aiExplain;
   return `<div class="item" style="border-left:3px solid ${stCls};padding-left:12px;margin:8px 0;flex-direction:column;gap:6px;background:${i.state === 'open' ? 'transparent' : 'var(--panel2)'}">
-   <div class="row"><span class="tag ${cls}">${lvl}</span><span class="mono grow">${esc(i.fileStatus === 'D' ? '(eliminato) ' : '')}${esc(i.oldPath ? i.oldPath + ' → ' : '')}${esc(i.file)}${i.newStart ? ':' + i.newStart : ''}</span>
-    ${i.state === 'aware' ? '<span class="pill" style="color:var(--ok)">✔ consapevole</span>' : i.state === 'fix' ? '<span class="pill" style="color:var(--high)">🔧 da fixare</span>' : ''}</div>
+   <div class="row"><span class="tag ${cls}">${lvl}</span><span class="pill">${kl}</span><span class="mono grow">${esc(i.oldPath ? i.oldPath + ' → ' : '')}${esc(i.file)}${i.fn ? ' · <b>' + esc(i.fn) + '</b>' : ''}${i.newStart ? ':' + i.newStart : ''}</span>
+    ${i.state === 'aware' ? '<span class="pill" style="color:var(--ok)">✔ confermata</span>' : i.state === 'fix' ? '<span class="pill" style="color:var(--high)">🔧 da fixare</span>' : ''}</div>
+   <div>${esc(i.explain || '')}</div>
+   ${ex ? `<div style="border:1px solid var(--bd);border-radius:10px;padding:8px 10px;background:var(--panel2)">🤖 <b>Cosa fa:</b> ${esc(ex.does)}<div><b>Rispetto a prima:</b> ${esc(ex.delta)}</div>${ex.risk ? `<div style="color:var(--high)"><b>Rischio:</b> ${esc(ex.risk)}</div>` : ''}<div class="hint">${ex.spent || ''} token</div></div>` : ''}
    ${i.ai ? `<div>🤖 <span class="tag ${i.ai.v === 'viol' ? 'critical' : i.ai.v === 'risk' ? 'high' : i.ai.v === 'unsure' ? 'medium' : 'low'}">${{ viol: 'viola il documento', risk: 'rischio', unsure: 'incerto', ok: 'nessun problema' }[i.ai.v] || i.ai.v}</span> <span class="hint">${esc(i.ai.why || '')}${i.ai.rules?.length ? ' · ' + i.ai.rules.join(', ') : ''}</span></div>` : ''}
    ${impactBlock(i)}
-   ${real.length ? `<div class="row">${real.map((t) => `<span class="tag ${t.sev}" title="${esc(t.hint)}">${esc(t.label)}</span>`).join('')}</div>${real.filter((t) => t.hint).slice(0, 3).map((t) => `<div class="hint">↳ ${esc(t.hint)}${t.detail ? ` <span class="mono">${esc(t.detail)}</span>` : ''}</div>`).join('')}` : `<div class="hint">${esc(i.tags[0]?.label || '')}</div>`}
-   ${i.lines.length ? `<details ${open ? 'open' : ''}><summary class="hint">Righe modificate (${i.lines.length}${i.extra ? '+' + i.extra : ''})</summary><div class="diff mono" style="max-height:240px;margin-top:4px">${i.lines.map((l) => `<div class="${l.k === '+' ? 'p' : 'm'}"><span class="ln">${l.n}</span><span class="sg">${l.k}</span>${esc(l.t)}</div>`).join('')}</div></details>` : ''}
-   <div class="row"><button class="btn" data-act="aware" data-k="${i.key}" style="padding:5px 12px">✔ Sono consapevole</button><button class="btn" data-act="fix" data-k="${i.key}" style="padding:5px 12px">🔧 Da fixare</button>${i.state !== 'open' ? `<button class="btn" data-act="open" data-k="${i.key}" style="padding:5px 12px">↺ Annulla</button>` : ''}</div></div>`;
+   ${real.length ? `<div class="row">${real.map((t) => `<span class="tag ${t.sev}" title="${esc(t.hint)}">${esc(t.label)}</span>`).join('')}</div>${real.filter((t) => t.hint).slice(0, 3).map((t) => `<div class="hint">↳ ${esc(t.hint)}${t.detail ? ` <span class="mono">${esc(t.detail)}</span>` : ''}</div>`).join('')}` : ''}
+   ${(i.before?.length || i.after?.length) ? `<details ${open ? 'open' : ''}><summary class="hint">Com'era prima → com'è ora</summary><div class="grid g2" style="margin-top:4px"><div><div class="hint">PRIMA (genitore del commit)</div><pre class="diff mono" style="max-height:220px;margin:2px 0;padding:6px;white-space:pre-wrap">${i.before?.length ? esc(i.before.join('\n')) : '<span class="hint">— non esisteva —</span>'}</pre></div><div><div class="hint">DOPO (commit ${esc(i.commit)})</div><pre class="diff mono" style="max-height:220px;margin:2px 0;padding:6px;white-space:pre-wrap">${i.after?.length ? esc(i.after.join('\n')) : '<span class="hint">— eliminato —</span>'}</pre></div></div></details>` : ''}
+   ${i.lines.length ? `<details><summary class="hint">Righe modificate (${i.lines.length}${i.extra ? '+' + i.extra : ''})</summary><div class="diff mono" style="max-height:240px;margin-top:4px">${i.lines.map((l) => `<div class="${l.k === '+' ? 'p' : 'm'}"><span class="ln">${l.n}</span><span class="sg">${l.k}</span>${esc(l.t)}</div>`).join('')}</div></details>` : ''}
+   <div class="row"><button class="btn" data-act="aware" data-k="${i.key}" style="padding:5px 12px">✔ Confermo</button><button class="btn" data-act="fix" data-k="${i.key}" style="padding:5px 12px">✕ Rigetto / da fixare</button>${i.state !== 'open' ? `<button class="btn" data-act="open" data-k="${i.key}" style="padding:5px 12px">↺ Annulla</button>` : ''}${!ex && i.level !== 'trivial' ? `<button class="btn" data-ex="${i.key}" style="padding:5px 12px">🤖 Spiega con AI</button>` : ''}</div></div>`;
 }
 
 /* ---------- config ---------- */

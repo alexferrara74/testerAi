@@ -31,7 +31,8 @@ async function check(k, text, tmpDir) {
     if (e.code === 'ENOENT') return 'skip'; // strumento non disponibile
     const err = String(e.stderr || e.message);
     const ln = err.match(new RegExp(`${path.basename(file).replace('.', '\\.')}:(\\d+)`)) || err.match(/line (\d+)/i);
-    const msg = err.split('\n').map((x) => x.trim()).filter((x) => /Error|error|unexpected|syntax/i.test(x)).pop() || err.split('\n')[0];
+    const lines = err.split('\n').map((x) => x.trim());
+    const msg = lines.find((x) => /^(?:\w*Error|SyntaxError)\b/.test(x)) || lines.find((x) => /unexpected|invalid|syntax/i.test(x) && !/^at /.test(x)) || lines.find((x) => x && !/^at /.test(x)) || 'errore di sintassi';
     return { line: ln ? +ln[1] : 1, message: msg.replace(file, path.basename(file)).slice(0, 180) };
   } finally { try { fs.unlinkSync(file); } catch { /* ignora */ } }
 }
