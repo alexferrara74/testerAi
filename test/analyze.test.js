@@ -532,3 +532,19 @@ test('analisi per singolo commit: una voce per commit e funzione, raggruppate ne
   assert.equal(seen.length, 2); assert.match(seen[1], /CTX[\s\S]*price/); assert.ok(!/helperFn\(u\) \{|CALLEES/.test(seen[1]), 'nessun callee: ' + seen[1]);
   srv.close(); saveConfig({ ai: { enabled: false } });
 });
+
+test('quota troppo bassa: il messaggio dice quale limite alzare e di quanto; prompt di sistema compatto', async () => {
+  const { minAnalysisTokens } = await import('../src/ai.js'); const { loadConfig } = await import('../src/config.js'); const { estimate } = await import('../src/tokens.js');
+  const r9 = path.join(tmp, 'repo9'); // riuso del repo con piu' commit
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
+  saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', perAnalysisTokens: 150, maxContextTokens: 150, maxOutputTokens: 40, maxCalls: 2 } });
+  const need = minAnalysisTokens(loadConfig()); assert.ok(need <= 230, 'minimo contenuto: ' + need);
+  const rep = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'Aggiornare il prezzo.' });
+  assert.equal(rep.ai.used, false);
+  assert.match(rep.ai.note, /limite per analisi \(150 token\) è troppo basso.*almeno ~\d+.*Max per analisi/, rep.ai.note);
+  // con residuo mensile basso il messaggio cambia
+  saveConfig({ budget: { perAnalysisTokens: 500, maxContextTokens: 600 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1950, calls: 1, log: [] }));
+  const rep2 = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'x' });
+  assert.match(rep2.ai.note, /Quota mensile quasi esaurita: restano 50/);
+  saveConfig({ ai: { enabled: false } });
+});

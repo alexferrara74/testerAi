@@ -230,7 +230,7 @@ export async function listModels(ai) {
  * con percorso fino all'endpoint). L'AI elenca solo cio' che NON e' ok. Un solo follow-up opzionale su UNA modifica
  * gia' inviata (contesto chiuso: pacchetto della funzione). Nulla fuori da questo perimetro.
  * ============================================================================ */
-const SYSTEM_G = 'Review code CHANGES, grouped by commit (@hash subject; judge each commit against its intent) (id|kind N=new code M=existing code modified D=deleted|where|tags|path=>endpoint|rules|delta -before +after|^caller: call line) against BRIEF and RULES (ids Rn). BRIEF = what the work should achieve: flag changes that contradict it or are unrelated to it (viol). N: look for bugs and errors; M: look for regressions versus the before. JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
+const SYSTEM_G = 'Review CHANGES vs BRIEF and RULES (Rn). Lines: "@commit subject" then id|N new/M existing/D deleted|where|tags|path=>endpoint|rules|delta -old +new|^callers. N: find bugs. M: find regressions. Flag what contradicts BRIEF (viol). JSON only, only non-ok: {"r":[[id,"risk|viol|unsure","max 12 words IT"]],"ask":[id]}';
 function parseGuided(text) {
   const m = text.match(/\{[\s\S]*\}/); const e = { r: [], ask: [] }; if (!m) return e;
   try {
@@ -238,6 +238,8 @@ function parseGuided(text) {
     return { r: arr(j.r ?? j.results).map((x) => (Array.isArray(x) ? { id: String(x[0]), v: String(x[1] || 'unsure'), why: String(x[2] || '').slice(0, 200) } : { id: String(x.id), v: String(x.v || 'unsure'), why: String(x.why || '').slice(0, 200) })).filter((x) => ['risk', 'viol', 'unsure'].includes(x.v)), ask: arr(j.ask ?? j.a).map(String).slice(0, 1) };
   } catch { return e; }
 }
+/** Minimo di token per far partire l'analisi guidata: prompt di sistema + risposta + un po' di contenuto. */
+export const minAnalysisTokens = (cfg) => estimate(SYSTEM_G) + cfg.budget.maxOutputTokens + 8 + 90;
 export const changeLine = (c, withRules = true, withDelta = true, withCaller = true) => `${c.id}|${c.k || 'M'}|${c.where}|${c.tags.join(',')}|${c.route || '-'}${withRules && c.rules?.length ? '|' + c.rules.join(',') : ''}${withDelta && c.delta ? '|' + c.delta : ''}${withCaller && withDelta && c.caller ? '|^' + c.caller : ''}`;
 const commitHeader = (c) => `@${c.commit || '-'} ${String(c.subject || '').slice(0, 40)}`.trim();
 
@@ -246,7 +248,13 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
   const { budget } = cfg; const res = { results: new Map(), sent: new Set(), skipped: changes.length, rulesUsed: [], errors: [], rounds: 0 };
   const sysTokens = estimate(SYSTEM_G); const metaOnly = !cfg.privacy.sendCode; const docsOk = cfg.privacy.sendDocs !== false;
   const room = () => Math.min(budget.maxContextTokens, leftTokens(cfg, usage)) - budget.maxOutputTokens - sysTokens - 8;
-  if (room() < 90) { res.errors.push(`Quota token troppo bassa per l'analisi guidata (residuo mese: ${remaining(budget.monthlyTokens)}, analisi: ${budget.perAnalysisTokens - usage.spent})`); return res; }
+  if (room() < 90) {
+    const pa = budget.perAnalysisTokens - usage.spent, rem = remaining(budget.monthlyTokens), need = minAnalysisTokens(cfg);
+    res.errors.push(rem < need ? `Quota mensile quasi esaurita: restano ${rem} token, ne servono almeno ~${need}.`
+      : pa < need ? `Il limite per analisi (${pa} token) è troppo basso: servono almeno ~${need}. Alzalo in Configurazione → Quote token («Max per analisi»).`
+      : `Il limite per chiamata (${budget.maxContextTokens} token) è troppo basso: servono almeno ~${need}. Alzalo in Configurazione → Quote token («Max per chiamata»).`);
+    return res;
+  }
   const ask = makeAsk(cfg, usage, SYSTEM_G, parseGuided);
   const r0 = room();
   const brf = docsOk ? briefText(brief, Math.min(budget.docTokens, Math.floor(r0 * 0.25))) : '';
