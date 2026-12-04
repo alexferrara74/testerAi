@@ -76,7 +76,7 @@ export function bodyRange(lines, defIdx, max = 40) {
 }
 const CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(/g;
 
-export async function computeImpact({ repo, ref, items, hashOf, changedFiles, cfg, buildPacks = false }) {
+export async function computeImpact({ repo, ref, items, changedFiles, cfg, buildPacks = false }) {
   const o = cfg.analysis.impact; const out = { endpoints: new Map(), analyzed: 0, skipped: 0, notes: [] }; const packs = new Map();
   const cache = new Map();
   const read = async (r, f) => { const k = r + '|' + f; if (!cache.has(k)) cache.set(k, (await G.readFileAt(repo, r, f)).split('\n')); return cache.get(k); };
@@ -134,8 +134,7 @@ export async function computeImpact({ repo, ref, items, hashOf, changedFiles, cf
     .sort((a, b) => (b.level === 'problem') - (a.level === 'problem')).slice(0, o.maxItems);
   out.skipped = items.length - cand.length;
   for (const it of cand) {
-    const hash = hashOf(it.commit); if (!hash) continue;
-    const at = hash === G.WT ? G.WT : hash;
+    const at = ref; // le voci sono nette: si leggono nello stato FINALE (stesse righe del DOPO)
     const lines = await read(at, it.file); if (lines.length <= 1) continue;
     const hasRemoved = it.lines.some((l) => l.k === '-');
     const addedDefs = new Set(it.lines.filter((l) => l.k === '+').map((l) => defAt(l.t)?.name).filter(Boolean));

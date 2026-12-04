@@ -37,19 +37,18 @@ async function check(k, text, tmpDir) {
   } finally { try { fs.unlinkSync(file); } catch { /* ignora */ } }
 }
 
-export async function checkSyntax({ repo, commits, perCommit, ignored, max = 40 }) {
-  const last = new Map(); // file -> ultimo commit che lo tocca
-  for (const c of commits) { const a = perCommit.get(c.hash); if (!a || c.merge) continue; for (const f of a.files) if (f.status !== 'D' && kind(f.path) && !ignored(f.path)) last.set(f.path, c); }
+export async function checkSyntax({ repo, mb, TO, status, commits, perCommit, ignored, max = 40 }) {
   const tmp = path.join(DATA, 'tmp'); fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  const lastCommit = (file) => { for (let i = commits.length - 1; i >= 0; i--) { const a = perCommit.get(commits[i].hash); if (a?.files.some((x) => x.path === file)) return commits[i].short; } return ''; };
   const out = []; let n = 0;
-  for (const [file, c] of last) {
+  for (const f of status) {
+    const k = kind(f.path); if (!k || f.status === 'D' || ignored(f.path)) continue;
     if (n++ >= max) break;
-    const k = kind(file); const after = await G.readFileAt(repo, c.hash === G.WT ? G.WT : c.hash, file);
+    const after = await G.readFileAt(repo, TO, f.path);
     if (!after || after.length > 500000) continue;
     const r = await check(k, after, tmp); if (!r || r === 'skip') continue;
-    const before = await G.readFileAt(repo, c.hash === G.WT ? 'HEAD' : `${c.hash}^`, file);
-    if (before) { const b = await check(k, before, tmp); if (b && b !== 'skip') continue; } // gia' rotto prima: non introdotto da questo commit
-    out.push({ rule: 'SYNTAX-ERROR', category: 'syntax', severity: 'critical', level: 'error', file, line: r.line, commit: c.short, message: `Errore di sintassi: ${r.message}`, code: '' });
+    if (f.status !== 'A') { const before = await G.readFileAt(repo, mb, f.oldPath || f.path); if (before) { const b = await check(k, before, tmp); if (b && b !== 'skip') continue; } } // gia' rotto nel riferimento: non e' una novita'
+    out.push({ rule: 'SYNTAX-ERROR', category: 'syntax', severity: 'critical', level: 'error', file: f.path, line: r.line, commit: lastCommit(f.path), message: `Errore di sintassi: ${r.message}`, code: '' });
   }
   return out;
 }

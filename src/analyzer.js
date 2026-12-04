@@ -101,32 +101,27 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   onProgress('commits');
   const perCommit = await analyzeCommits(repo, commits, { ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxCommits });
 
-  /* --- errori di SINTASSI e divieti del documento (0 token), attribuiti al commit che li introduce --- */
+  /* --- ANOMALIE sul risultato finale (0 token): sintassi e divieti del documento, attribuiti all'ultimo commit che le tocca --- */
   {
     const extra = [];
-    try { extra.push(...(await checkSyntax({ repo, commits, perCommit: perCommit.byHash, ignored: (p) => ignored(cfg, p) }))); } catch (e) { /* controllo opzionale */ }
+    const normL = (x) => x.replace(/\s+/g, '');
+    const lastCommitFor = (file, t) => { const q = normL(t); for (let i = commits.length - 1; i >= 0; i--) { const d = perCommit.byHash.get(commits[i].hash)?.diff.get(file); if (d && d.hunks.some((h) => h.added.some((x) => normL(x.t) === q))) return commits[i].short; } return ''; };
+    try { extra.push(...(await checkSyntax({ repo, mb, TO, status, commits, perCommit: perCommit.byHash, ignored: (p) => ignored(cfg, p) }))); } catch (e) { /* controllo opzionale */ }
     const forbids = dist.rules.filter((r) => r.forbid?.length);
     if (forbids.length) {
       const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      outer: for (const c of commits) {
-        const a = perCommit.byHash.get(c.hash); if (!a || c.merge) continue;
-        for (const [file, d] of a.diff) { if (ignored(cfg, file)) continue;
-          for (const h of d.hunks) for (const { n, t } of h.added) {
-            if (/^\s*(\/\/|#|\*|\/\*)/.test(t)) continue;
-            for (const r of forbids) for (const tok of r.forbid) {
-              const hit = /^[\w$.]+$/.test(tok) ? new RegExp('(?<![\\w$])' + esc(tok) + '(?![\\w$])').test(t) : t.includes(tok);
-              if (hit) extra.push({ rule: 'DOC-FORBIDDEN', category: 'doc', severity: 'high', level: 'error', file, line: n, commit: c.short, message: `Il documento vieta «${tok}» (${r.id}): ${r.text}`, code: t.trim().slice(0, 160) });
-            }
-            if (extra.length >= 60) break outer;
-          } }
-      }
+      outer: for (const [file, d] of diff) { if (ignored(cfg, file)) continue;
+        for (const h of d.hunks) for (const { n, t } of h.added) {
+          if (/^\s*(\/\/|#|\*|\/\*)/.test(t)) continue;
+          for (const r of forbids) for (const tok of r.forbid) {
+            const hit = /^[\w$.]+$/.test(tok) ? new RegExp('(?<![\\w$])' + esc(tok) + '(?![\\w$])').test(t) : t.includes(tok);
+            if (hit) extra.push({ rule: 'DOC-FORBIDDEN', category: 'doc', severity: 'high', level: 'error', file, line: n, commit: lastCommitFor(file, t), message: `Il documento vieta «${tok}» (${r.id}): ${r.text}`, code: t.trim().slice(0, 160) });
+          }
+          if (extra.length >= 60) break outer;
+        } }
     }
     const seenX = new Set();
-    for (const f of extra) {
-      const k = `${f.rule}|${f.file}|${f.line}|${f.message}`; if (seenX.has(k)) continue; seenX.add(k);
-      const hash = commits.find((c) => c.short === f.commit)?.hash; const a = hash && perCommit.byHash.get(hash); if (a) a.findings.push({ rule: f.rule, severity: f.severity, level: f.level, file: f.file, line: f.line, message: f.message, code: f.code });
-      add(f);
-    }
+    for (const f of extra) { const k = `${f.rule}|${f.file}|${f.line}|${f.message}`; if (seenX.has(k)) continue; seenX.add(k); add(f); }
   }
   const finalKeys = new Set(findings.filter((f) => f.code).map(findingKey));
   const introducedBy = new Map();
@@ -146,7 +141,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   /* --- revisione riga per riga: ogni hunk di ogni commit diventa una voce da decidere (0 token) --- */
   onProgress('review');
   const store = loadStore(repo, branch);
-  const review = await buildReview({ repo, mb, commits, perCommit: perCommit.byHash, finalDiff: diff, store, ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxReviewItems });
+  const review = await buildReview({ repo, mb, TO, status, commits, perCommit: perCommit.byHash, finalDiff: diff, findings, store, ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxReviewItems });
   saveStore(repo, branch, store);
   for (const it of review.items) {
     if (it.state === 'superseded') continue;
@@ -162,9 +157,8 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   const aiReady = useAI && cfg.ai.enabled && cfg.ai.model && !cfg.privacy.offline;
   if (cfg.analysis.impact.enabled) {
     onProgress('impact');
-    const hashByShort = new Map(commits.map((c) => [c.short, c.hash]));
     try {
-      impact = { ...impact, ...(await computeImpact({ repo, ref: TO, items: review.items, hashOf: (sh) => hashByShort.get(sh), changedFiles: new Set(files.map((f) => f.path)), cfg, buildPacks: aiReady })) };
+      impact = { ...impact, ...(await computeImpact({ repo, ref: TO, items: review.items, changedFiles: new Set(files.map((f) => f.path)), cfg, buildPacks: aiReady })) };
       impactPacks = impact.packs || []; delete impact.packs;
     } catch (e) { impact.error = e.message; }
     for (const it of review.items) {
@@ -200,9 +194,6 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   }
 
   /* --- AI (opzionale, a budget) --- */
-  // copertura per commit: cosa e' stato (o non e' stato) valutato dall'AI e perche'
-  const commitAi = {};
-  for (const c of commits) { if (c.merge) continue; const its = review.items.filter((i) => i.commit === c.short); commitAi[c.short] = { items: its.length, superseded: its.filter((i) => i.state === 'superseded').length, trivial: its.filter((i) => i.level === 'trivial' && i.state !== 'superseded').length, candidates: 0, sent: 0 }; }
   const aiInfo = { privacy: { sendCode: cfg.privacy.sendCode, redact: cfg.privacy.redactSecrets, offline: cfg.privacy.offline }, used: false, provider: cfg.ai.provider, model: cfg.ai.model, maxContextTokens: cfg.budget.maxContextTokens, monthlyLimit: cfg.budget.monthlyTokens, spent: 0, calls: 0, cached: 0, estIn: 0, estOut: 0, in: 0, out: 0, skipped: 0, errors: [], note: '' };
   if (aiReady && cfg.budget.strategy === 'guided') {
     /* UNA chiamata compatta guidata dal documento: BRIEF + regole pertinenti + una riga per modifica rischiosa */
@@ -214,10 +205,10 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     for (const it of review.items) {
       if (it.state === 'superseded' || it.level === 'trivial') continue;
       const tags = it.tags.filter((t) => t.sev !== 'none').sort((a, b) => SEV[b.sev] - SEV[a.sev]); const im = it.impact; const pk = packOf.get(it.id);
-      const key = it.commit + '|' + (pk ? pk.key : it.file + '|' + (it.fn || im?.fn || it.newStart)); // una voce per commit e per funzione
+      const key = pk ? pk.key : it.file + '|' + (it.fn || im?.fn || it.newStart); // una voce per funzione (risultato netto vs riferimento)
       let g = groups.get(key);
       if (!g) { const rm = it.lines.find((l) => l.k === '-' && l.t.trim()), ad = it.lines.find((l) => l.k === '+' && l.t.trim()); const cz = (x) => (x ? x.t.trim().replace(/\s+/g, ' ').slice(0, 55) : '');
-        g = { where: `${path.basename(it.file)}:${it.fn || im?.fn || 'L' + (it.newStart || 1)}`, k: { new: 'N', 'new-file': 'N', removed: 'D', 'removed-file': 'D' }[it.kind] || 'M', delta: `${rm ? '-' + cz(rm) : ''}${ad ? ' +' + cz(ad) : ''}`.trim(), file: it.file, line: it.newStart, commit: it.commit, ci: commits.findIndex((c) => c.short === it.commit), subject: (commits.find((c) => c.short === it.commit)?.subject || '').replace(/\s+/g, ' '), caller: it.kind === 'modified' && pk?.callers?.length ? pk.callers.slice(0, 3).map((x) => `${x.name}: ${String(x.callText || '').replace(/\s+/g, ' ').slice(0, 40)}`).join(' ^') : '', tags: [], itemIds: [], findingIds: [], priority: 0, route: '', idents: [], pack: pk }; groups.set(key, g); }
+        g = { where: `${path.basename(it.file)}:${it.fn || im?.fn || 'L' + (it.newStart || 1)}`, k: { new: 'N', 'new-file': 'N', removed: 'D', 'removed-file': 'D' }[it.kind] || 'M', delta: `${rm ? '-' + cz(rm) : ''}${ad ? ' +' + cz(ad) : ''}`.trim(), file: it.file, line: it.newStart, commit: it.commit, caller: it.kind === 'modified' && pk?.callers?.length ? pk.callers.slice(0, 3).map((x) => `${x.name}: ${String(x.callText || '').replace(/\s+/g, ' ').slice(0, 40)}`).join(' ^') : '', tags: [], itemIds: [], findingIds: [], priority: 0, route: '', idents: [], pack: pk }; groups.set(key, g); }
       g.itemIds.push(it.id);
       for (const t of tags) if (!g.tags.includes(t.id) && g.tags.length < 3) g.tags.push(t.id);
       g.priority = Math.max(g.priority, tags[0] ? TW[tags[0].sev] : 0, im?.risk ? TW[im.risk] : 0);
@@ -237,7 +228,6 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     try {
       const gr = await guidedReview(cfg, { rules: dist.rules, brief: note }, changes, usage, { render: async (pack, tokens) => renderPack(pack, tokens, false) });
       aiInfo.errors.push(...gr.errors);
-      for (const c of changes) { const cv = commitAi[c.commit]; if (cv) { cv.candidates++; if (gr.sent.has(c.id)) cv.sent++; } }
       for (const c of changes) {
         if (!gr.sent.has(c.id)) continue;
         const v = gr.results.get(c.id); const verdict = v ? v.v : 'ok';
@@ -335,11 +325,10 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   const report = {
     id: new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + crypto.randomBytes(2).toString('hex'),
     createdAt: new Date().toISOString(), repo, branch, base, baseDetected: !!detected, mergeBase: mb, behind, dirty: dirty.length,
-    summary: { byLevel: findings.reduce((o, f) => (o[f.level] = (o[f.level] || 0) + 1, o), {}), impactedEndpoints: impact.endpoints.length, localChanges: wt, commits: commits.length, commitsAnalyzed: perCommit.analyzed, files: files.length, added: files.reduce((s, f) => s + f.add, 0), deleted: files.reduce((s, f) => s + f.del, 0), findings: findings.length, bySeverity: bySev,
+    summary: { buckets: (() => { const live = findings.filter((f) => f.level !== 'info'); return { regressions: live.filter((f) => f.category === 'regression' && f.category !== 'doc' && !/^DOC-/.test(f.rule)).length, anomalies: live.filter((f) => ['syntax', 'logic', 'error'].includes(f.category)).length, doc: live.filter((f) => f.category === 'doc' || /^DOC-/.test(f.rule)).length, security: live.filter((f) => f.category === 'security').length }; })(), byLevel: findings.reduce((o, f) => (o[f.level] = (o[f.level] || 0) + 1, o), {}), impactedEndpoints: impact.endpoints.length, localChanges: wt, commits: commits.length, commitsAnalyzed: perCommit.analyzed, files: files.length, added: files.reduce((s, f) => s + f.add, 0), deleted: files.reduce((s, f) => s + f.del, 0), findings: findings.length, bySeverity: bySev,
       byStatus: files.reduce((o, f) => (o[f.status] = (o[f.status] || 0) + 1, o), {}) },
     commits, files, findings, checklist, ai: aiInfo, deps, cve: cveInfo, docs: { names: docs.map((d) => d.name), rules: dist.rules.length, note: !!note.trim(), brief: note.trim().slice(0, 800), rulesText: dist.rules.slice(0, 80).map((r) => ({ id: r.id, text: r.text })) },
     impact,
-    commitAi,
     review: { items: review.items, stats: reviewStats(review.items), resolved: review.resolved, truncated: review.truncated },
   };
   fs.mkdirSync(path.join(DATA, 'reports'), { recursive: true });
@@ -401,10 +390,11 @@ export function toMarkdown(r) {
     if (r.review.resolved?.length) L.push('', `Fix verificati: ${r.review.resolved.length}`);
     const todo = r.review.items.filter((i) => i.state === 'fix');
     if (todo.length) { L.push('', '### Da fixare'); for (const i of todo) L.push(`- [ ] \`${i.file}:${i.newStart}\` (${i.commit}) — ${i.tags.map((t) => t.label).join('; ')}${i.note ? ' — ' + i.note : ''}`); }
-    for (const c of r.commits) {
-      const its = r.review.items.filter((i) => i.commit === c.short && i.state !== 'superseded'); if (!its.length) continue;
-      L.push('', `### ${c.short} ${c.subject}`);
-      for (const i of its) L.push(`- [${i.state === 'aware' ? 'x' : ' '}] ${i.level === 'problem' ? '❌' : i.level === 'trivial' ? '·' : '👁️'} \`${i.file}:${i.newStart}\` ${i.state === 'fix' ? '**DA FIXARE** ' : ''}${i.tags.filter((t) => t.sev !== 'none').map((t) => t.label).join('; ') || 'modifica banale'}${i.explain ? `\n  - ${i.explain}` : ''}${i.aiExplain ? `\n  - AI: ${i.aiExplain.does} (${i.aiExplain.delta})` : ''}`);
+    const SECT = [['Codice esistente modificato (rischio regressione)', (i) => ['modified', 'module'].includes(i.kind)], ['Codice nuovo (coerenza e anomalie)', (i) => ['new', 'new-file'].includes(i.kind)], ['Codice eliminato', (i) => ['removed', 'removed-file'].includes(i.kind)], ['Altro', () => true]]; const used = new Set();
+    for (const [title, f] of SECT) {
+      const its = r.review.items.filter((i) => !used.has(i.key) && f(i)); its.forEach((i) => used.add(i.key)); if (!its.length) continue;
+      L.push('', `### ${title}`);
+      for (const i of its) L.push(`- [${i.state === 'aware' ? 'x' : ' '}] ${i.level === 'problem' ? '❌' : i.level === 'trivial' ? '·' : '👁️'} \`${i.file}${i.fn ? ' · ' + i.fn : ''}:${i.newStart}\` ${i.state === 'fix' ? '**DA FIXARE** ' : ''}${i.tags.filter((t) => t.sev !== 'none').map((t) => t.label).join('; ') || 'modifica banale'}${i.explain ? `\n  - ${i.explain}` : ''}${i.aiExplain ? `\n  - AI: ${i.aiExplain.does} (${i.aiExplain.delta})` : ''}`);
     }
   }
   L.push('', '## Modifiche rispetto a ' + r.base, '', '| Stato | File | + | - |', '|---|---|---|---|');

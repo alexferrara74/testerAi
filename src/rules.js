@@ -9,7 +9,28 @@ const hasCondAssign = (t) => {
   for (let k = 0; k < 6 && /\(/.test(bare); k++) bare = bare.replace(/\(([^()]*)\)/g, (m0, g) => (asg.test(g) ? '#' : 'X')); // ((m = re.exec(s))): assegnazione voluta, racchiusa da parentesi
   return /(?<![=!<>+\-*\/%&|^])=(?![=>])/.test(bare);
 };
+// --- anomalie tipiche del NUOVO codice (euristiche sul testo, 0 token) ---
+const condOf = (t) => { const m = t.match(/\b(?:if|while)\s*\(/); if (!m) return ''; let d = 1, i = m.index + m[0].length; const st = i; for (; i < t.length && d > 0; i++) { if (t[i] === '(') d++; else if (t[i] === ')') d--; } return t.slice(st, d === 0 ? i - 1 : t.length); };
+const strip = (x) => x.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""');
+// & o | usati come booleani dentro una condizione (di solito si voleva && / ||); si ignorano maschere numeriche e shift
+const bitwiseInCond = (t) => { const c = strip(condOf(t)); if (!c) return false; if (/<<|>>|0x[0-9a-f]+|[&|]\s*\d|\d\s*[&|]|~/i.test(c)) return false; return /[^&]&[^&=]/.test(c) || /[^|]\|[^|=]/.test(c); };
+// && / || con un operando numerico o una costante di maschera: di solito si voleva & / |
+const logicalOnMask = (t) => /(?:&&|\|\|)\s*(?:0x[0-9a-fA-F]+|[2-9]\d*\b|\w*(?:MASK|FLAG|BIT|PERM)\w*)/.test(strip(t)) && !/\|\|\s*[2-9]\d*\s*[;,)]/.test(strip(t));
+// accesso a un membro sul risultato di una chiamata che puo' restituire null/undefined
+const derefAfter = (t, names) => {
+  const s2 = strip(t);
+  for (const nm of names) { let from = 0, k;
+    while ((k = s2.indexOf(nm + '(', from)) >= 0) { from = k + nm.length; let d = 1, i = k + nm.length + 1; for (; i < s2.length && d > 0; i++) { if (s2[i] === '(') d++; else if (s2[i] === ')') d--; } if (d !== 0) break; const rest = s2.slice(i);
+      if (/^\.[A-Za-z_$]/.test(rest) || /^\[/.test(rest)) return true; } }
+  return false;
+};
+const isCommentLine = (t) => /^\s*(\/\/|#|\*|\/\*)/.test(t);
 export const LINE_RULES = [
+  { id: 'LOGIC-BITWISE-COND', cat: 'logic', sev: 'medium', lvl: 'warning', fn: bitwiseInCond, msg: 'Operatore bit a bit (& o |) in una condizione: di solito si voleva && oppure ||', langs: ['js', 'java', 'cs', 'php'] },
+  { id: 'LOGIC-LOGICAL-MASK', cat: 'logic', sev: 'medium', lvl: 'warning', fn: logicalOnMask, msg: '&& / || con una maschera o un numero: di solito si voleva & oppure |', langs: ['js', 'java', 'cs', 'php', 'py'] },
+  { id: 'LOGIC-NULL-DEREF', cat: 'logic', sev: 'medium', lvl: 'warning', fn: (t) => derefAfter(t, ['.find', '.findLast', '.match', '.pop', '.shift', 'getElementById', 'querySelector', '.exec']) || /\b\w*(?:map|Map|cache|Cache)\.get\([^)]*\)\.[A-Za-z_$]/.test(t), msg: 'Accesso a un membro sul risultato di una chiamata che puo\' restituire null/undefined (find, match, getElementById…): possibile null pointer', langs: ['js'] },
+  { id: 'LOGIC-NULL-DEREF', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\.orElse\(null\)\.\w|(?:First|Single)OrDefault\([^)]*\)\.\w|\b\w*(?:map|Map|cache|Cache)\.get\([^)]*\)\.\w/, msg: 'Accesso a un membro su un valore che puo\' essere null: possibile NullPointerException', langs: ['java', 'cs'] },
+  { id: 'LOGIC-NULL-DEREF', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\bre\.(?:match|search|fullmatch)\([^)]*\)\.(?:group|groups|start|end)|\.get\([^)]*\)\.\w/, msg: 'Accesso a un membro sul risultato di re.match()/dict.get() che puo\' essere None', langs: ['py'] },
   { id: 'LOGIC-COND-ASSIGN', cat: 'logic', sev: 'high', lvl: 'error', fn: hasCondAssign, msg: 'Assegnazione (=) dentro una condizione: probabile errore, intendevi ==/=== ?', langs: ['js', 'java', 'cs', 'php'] },
   { id: 'LOGIC-NAN-COMPARE', cat: 'logic', sev: 'high', lvl: 'error', re: /[=!]==?\s*NaN\b|\bNaN\s*[=!]==?/, msg: 'Confronto con NaN: e\' sempre falso, usa Number.isNaN()', langs: ['js'] },
   { id: 'LOGIC-SELF-COMPARE', cat: 'logic', sev: 'medium', lvl: 'warning', re: /\b([A-Za-z_$][\w$.]*)\s*(?:===?|!==?)\s*\1(?![\w$.])/, msg: 'Una variabile confrontata con se stessa: condizione sempre vera/falsa', langs: ['js', 'java', 'cs', 'py'] },
@@ -62,6 +83,16 @@ export function scanHunks(file, hunks) {
         if (r.skipPath && r.skipPath.test(file)) continue;
         if (r.skipComment && /^\s*(\/\/|#|\*)/.test(t)) continue;
         if (r.fn ? r.fn(t) : r.re.test(t)) out.push({ rule: r.id, category: r.cat, severity: r.sev, ...(r.lvl ? { level: r.lvl } : {}), file, line: n, message: r.msg, code: t.trim().slice(0, 160) });
+      }
+    }
+    // eccezioni non gestite: chiamate che sollevano su input non valido, senza try/catch visibile nel blocco
+    {
+      const RISKY = { js: /\b(?:JSON\.parse|readFileSync|execSync|new URL|parseXml)\s*\(/, java: /\b(?:Integer\.parseInt|Long\.parseLong|Double\.parseDouble|UUID\.fromString|LocalDate\.parse)\s*\(/, cs: /\b(?:int\.Parse|long\.Parse|double\.Parse|Guid\.Parse|DateTime\.Parse)\s*\(/, py: /\b(?:json\.loads|int|float)\s*\(\s*(?:input|request|req|sys\.argv|data|raw|body|payload)/ }[lang];
+      if (RISKY) for (let i = 0; i < h.added.length; i++) {
+        const a = h.added[i]; if (isCommentLine(a.t) || !RISKY.test(a.t) || /\.catch\(|\bcatch\b/.test(a.t)) continue;
+        const back = h.added.slice(Math.max(0, i - 12), i).map((x) => x.t).join('\n');
+        if (/\b(?:try|catch|except|rescue)\b/.test(back)) continue;
+        out.push({ rule: 'LOGIC-UNHANDLED', category: 'logic', severity: 'medium', level: 'warning', file, line: a.n, message: 'Chiamata che puo\' sollevare un\'eccezione su input non valido, senza try/catch visibile: eccezione non gestita?', code: a.t.trim().slice(0, 160) });
       }
     }
     // codice irraggiungibile: riga dopo return/throw/break/continue allo stesso livello (stesso hunk, righe consecutive)

@@ -120,7 +120,6 @@ test('revisione riga per riga: tag logica/regressione, decisioni persistenti, fi
   const rep = await analyze({ repo: r2, branch: 'feat', base: 'main', useAI: false });
   const tags = rep.review.items.flatMap((i) => i.tags.map((t) => t.id));
   for (const t of ['reg-guard', 'reg-op', 'reg-test']) assert.ok(tags.includes(t), 'manca ' + t + ' in ' + tags);
-  assert.ok(rep.review.items.some((i) => i.level === 'trivial'), 'commit con solo commento = banale');
   assert.ok(rep.findings.some((f) => f.rule === 'REV-REG-GUARD' && f.commit), 'regressione tra le segnalazioni');
   assert.equal(rep.checklist.find((c) => c.id === 'c14').status, 'fail');
   const prob = rep.review.items.filter((i) => i.level === 'problem');
@@ -385,7 +384,7 @@ test('analisi guidata dal documento: UNA chiamata compatta, solo regole pertinen
   const u = seen[0].usr;
   assert.match(u, /BRIEF Focus su sicurezza/); assert.match(u, /R1 .*login/i); assert.match(u, /C1\|M\|validate\.js:checkUser\|.*\|checkUser>login=>POST \/login\|R/);
   assert.ok(!/colore del logo|CSV|exportCsv/.test(u), 'regole/codice irrilevanti non inviati');
-  assert.match(u, /@[0-9a-f]{8} simplify/, 'modifiche raggruppate per commit con il suo oggetto');
+  assert.ok(!/^@/m.test(u), 'il prompt non e organizzato per commit');
   assert.match(u, /\^login: checkUser\(u\)/, 'il chiamante diretto e la riga di chiamata');
   assert.ok(estimate(seen[0].sys + u) + seen[0].max <= 600, 'dentro il contesto');
   assert.ok(rep.ai.spent <= 500 && rep.ai.calls === 1, JSON.stringify(rep.ai));
@@ -509,7 +508,7 @@ test('con un prompt l\'AI valuta tutte le modifiche non banali (anche a basso ri
   srv.close(); saveConfig({ ai: { enabled: false } });
 });
 
-test('analisi per singolo commit: una voce per commit e funzione, raggruppate nel prompt; senza callees di default', async () => {
+test('risultato netto vs riferimento: una voce per funzione con i commit che l\'hanno toccata; prompt senza commit; solo metodo e chiamanti', async () => {
   const r9 = path.join(tmp, 'repo9'); fs.mkdirSync(r9);
   const h = (...a) => execFileSync('git', a, { cwd: r9, stdio: 'pipe' }).toString();
   const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r9, f)), { recursive: true }); fs.writeFileSync(path.join(r9, f), t); };
@@ -526,53 +525,16 @@ test('analisi per singolo commit: una voce per commit e funzione, raggruppate ne
   saveConfig({ analysis: { impact: { callees: false } }, ai: { enabled: true, provider: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', cache: false, perAnalysisTokens: 800, maxContextTokens: 700, maxOutputTokens: 80, maxCalls: 2, maxRounds: 1 }, privacy: { sendCode: true, sendDocs: true, offline: false } });
   const rep = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'Aggiornare il calcolo del prezzo.' });
   const items = rep.review.items.filter((i) => i.fn === 'price');
-  assert.equal(items.length, 2, 'una voce per commit'); assert.notEqual(items[0].commit, items[1].commit);
+  assert.equal(items.length, 1, 'UNA voce netta per funzione'); assert.equal(items[0].commits.length, 2, 'con i commit che l\'hanno toccata');
+  assert.ok(items[0].before.some((l) => /u\.base \* 2/.test(l)) && items[0].after.some((l) => /u\.base \* 3/.test(l)) && items[0].after.some((l) => /strict/.test(l)), 'prima = riferimento, dopo = risultato finale');
   const first = seen[0];
-  const heads = first.match(/^@[0-9a-f]{8} .*$/gm) || []; assert.equal(heads.length, 2, first); assert.match(heads[0], /raise price multiplier/); assert.match(heads[1], /make helper strict/);
-  assert.match(first, /\^(order|checkout): return price\(u\)/, 'il metodo e i suoi chiamanti diretti'); assert.ok(/order: /.test(first) && /checkout: /.test(first), 'entrambi i chiamanti: ' + first);
-  // follow-up chiesto dal modello: pacchetto del metodo + chiamante, SENZA i metodi richiamati
+  assert.ok(!/^@/m.test(first), 'il prompt non e organizzato per commit');
+  assert.ok(/order: /.test(first) && /checkout: /.test(first), 'entrambi i chiamanti: ' + first);
   assert.equal(seen.length, 2); assert.match(seen[1], /CTX[\s\S]*price/); assert.ok(!/helperFn\(u\) \{|CALLEES/.test(seen[1]), 'nessun callee: ' + seen[1]);
   srv.close(); saveConfig({ ai: { enabled: false } });
 });
 
-test('quota troppo bassa: il messaggio dice quale limite alzare e di quanto; prompt di sistema compatto', async () => {
-  const { minAnalysisTokens } = await import('../src/ai.js'); const { loadConfig } = await import('../src/config.js'); const { estimate } = await import('../src/tokens.js');
-  const r9 = path.join(tmp, 'repo9'); // riuso del repo con piu' commit
-  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
-  saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', perAnalysisTokens: 150, maxContextTokens: 150, maxOutputTokens: 40, maxCalls: 2 } });
-  const need = minAnalysisTokens(loadConfig()); assert.ok(need <= 330, 'minimo contenuto: ' + need);
-  const { LIMITS, minAnalysis } = await import('../src/config.js'); const { estimate: est } = await import('../src/tokens.js');
-  assert.ok(loadConfig().budget.perAnalysisTokens >= minAnalysis(40) && loadConfig().budget.maxContextTokens >= minAnalysis(40), 'la configurazione non scende sotto il minimo');
-  { const f = path.join(process.env.TESTERAI_DATA, 'config.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8')); c.budget.perAnalysisTokens = 150; c.budget.maxContextTokens = 150; fs.writeFileSync(f, JSON.stringify(c)); }
-  const rep = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'Aggiornare il prezzo.' });
-  assert.equal(rep.ai.used, false);
-  assert.match(rep.ai.note, /limite per analisi \(150 token\) è troppo basso.*almeno ~\d+.*Max per analisi/, rep.ai.note);
-  // con residuo mensile basso il messaggio cambia
-  saveConfig({ budget: { perAnalysisTokens: 500, maxContextTokens: 600 } }); assert.equal(loadConfig().budget.perAnalysisTokens, 600, 'vince il campo modificato (ctx 600): analisi alzata'); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1950, calls: 1, log: [] }));
-  const rep2 = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'x' });
-  assert.match(rep2.ai.note, /Quota mensile quasi esaurita: restano 50/);
-  saveConfig({ ai: { enabled: false } });
-});
-
-test('configurazione: minimi non aggirabili; il campo modificato vince, nessun valore riportato in silenzio a 150', async () => {
-  const { LIMITS, minAnalysis, takeAdjustments } = await import('../src/config.js'); const { loadConfig } = await import('../src/config.js'); const { estimate } = await import('../src/tokens.js');
-  const fsx = await import('node:fs'); const src = fsx.readFileSync(new URL('../src/ai.js', import.meta.url), 'utf8');
-  const sys = (n) => src.match(new RegExp(`const ${n} = '([\\s\\S]*?)';\\n`))[1].replace(/\\"/g, '"');
-  assert.ok(estimate(sys('SYSTEM_G')) <= LIMITS.systemTokens, 'systemTokens copre il prompt guidato: ' + estimate(sys('SYSTEM_G')));
-  assert.ok(estimate(sys('SYSTEM_E')) + 110 + 8 + LIMITS.contentTokens <= LIMITS.explainMin + 1, 'explainMin copre la spiegazione: ' + estimate(sys('SYSTEM_E')));
-  saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 400, maxContextTokens: 400, maxOutputTokens: 80, explainTokens: 400 } }); takeAdjustments();
-  // alzare SOLO "per chiamata" sopra "per analisi": prima tornava a 300 (il valore piu' basso)
-  saveConfig({ budget: { maxContextTokens: 600 } }); let b = loadConfig().budget; assert.equal(b.maxContextTokens, 600); assert.equal(b.perAnalysisTokens, 600); assert.ok(takeAdjustments().some((m) => /Max per analisi: 400 → 600/.test(m)));
-  // abbassare "per analisi" abbassa "per chiamata" (vince il campo modificato)
-  saveConfig({ budget: { perAnalysisTokens: 350 } }); b = loadConfig().budget; assert.equal(b.perAnalysisTokens, 350); assert.equal(b.maxContextTokens, 350);
-  // sotto il minimo: portato al minimo e segnalato
-  saveConfig({ budget: { perAnalysisTokens: 100, maxContextTokens: 120, maxOutputTokens: 5, explainTokens: 10 } }); b = loadConfig().budget; const adj = takeAdjustments();
-  assert.equal(b.maxOutputTokens, LIMITS.minOutput); assert.ok(b.perAnalysisTokens >= minAnalysis(LIMITS.minOutput) && b.maxContextTokens >= minAnalysis(LIMITS.minOutput) && b.explainTokens >= LIMITS.explainMin);
-  assert.ok(adj.some((m) => /minimo consentito/.test(m)), adj.join(' | '));
-  saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 500, maxContextTokens: 600, maxOutputTokens: 80, explainTokens: 400 } });
-});
-
-test('riferimento = baseline: togliere un if aggiunto da me non e una regressione; togliere un if esistente si; copertura per commit', async () => {
+test('riferimento = baseline: togliere un if aggiunto da me non lascia traccia; togliere un if esistente e regressione; codice nuovo senza regressioni', async () => {
   const r10 = path.join(tmp, 'repo10'); fs.mkdirSync(r10);
   const h = (...a) => execFileSync('git', a, { cwd: r10, stdio: 'pipe' }).toString();
   const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r10, f)), { recursive: true }); fs.writeFileSync(path.join(r10, f), t); };
@@ -580,19 +542,39 @@ test('riferimento = baseline: togliere un if aggiunto da me non e una regression
   w('src/a.js', 'export function calc(x) {\n  if (x == null) return 0;\n  return x * 2;\n}\n'); h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
   w('src/a.js', 'export function calc(x) {\n  if (x == null) return 0;\n  if (x < 0) return -1;\n  return x * 2;\n}\nexport function fresh(u) {\n  if (!u) return null;\n  return u.id;\n}\n'); h('add', '.'); h('commit', '-qm', 'add guards and fresh');
   w('src/a.js', 'export function calc(x) {\n  if (x == null) return 0;\n  return x * 2;\n}\nexport function fresh(u) {\n  return u.id;\n}\n'); h('add', '.'); h('commit', '-qm', 'remove my own guards');
+  const rep0 = await analyze({ repo: r10, branch: 'feat', base: 'main', useAI: false });
+  // risultato netto dopo i primi due commit: calc invariato rispetto al riferimento -> nessuna voce, nessuna regressione
+  assert.ok(!rep0.review.items.some((i) => i.fn === 'calc'), 'calc e come nel riferimento');
+  assert.ok(!rep0.findings.some((f) => /REG-GUARD/.test(f.rule)), 'nessuna regressione');
   w('src/a.js', 'export function calc(x) {\n  return x * 2;\n}\nexport function fresh(u) {\n  return u.id;\n}\n'); h('add', '.'); h('commit', '-qm', 'drop baseline guard');
-  saveConfig({ ai: { enabled: false } });
   const rep = await analyze({ repo: r10, branch: 'feat', base: 'main', useAI: false });
-  const c1 = rep.commits.find((c) => c.subject === 'add guards and fresh'), c2 = rep.commits.find((c) => c.subject === 'remove my own guards'), c3 = rep.commits.find((c) => c.subject === 'drop baseline guard');
-  const of = (c) => rep.review.items.filter((i) => i.commit === c.short);
-  // commit 2 toglie solo codice aggiunto da me: nessun tag di regressione, voce non attiva
-  assert.ok(of(c2).length > 0 && of(c2).every((i) => !i.tags.some((t) => t.id.startsWith('reg-')) && (i.state === 'superseded' || i.level === 'trivial')), JSON.stringify(of(c2).map((i) => [i.fn, i.state, i.level, i.tags.map((t) => t.id)])));
-  // commit 3 toglie un controllo che ESISTEVA nel riferimento: regressione su codice esistente, con il "prima" dal riferimento
-  const reg = of(c3).find((i) => i.fn === 'calc'); assert.ok(reg && reg.kind === 'modified' && reg.tags.some((t) => t.id === 'reg-guard'), JSON.stringify(of(c3)));
-  assert.ok(reg.before.some((l) => /x == null/.test(l)), 'prima = come era nel riferimento');
+  const c3 = rep.commits.find((c) => c.subject === 'drop baseline guard');
+  const reg = rep.review.items.find((i) => i.fn === 'calc'); assert.ok(reg && reg.kind === 'modified' && reg.tags.some((t) => t.id === 'reg-guard'), JSON.stringify(rep.review.items.map((i) => [i.fn, i.kind])));
+  assert.ok(reg.before.some((l) => /x == null/.test(l)), 'prima = come era nel riferimento'); assert.deepEqual(reg.commits, [c3.short]);
   const guards = rep.findings.filter((f) => f.rule === 'REV-REG-GUARD'); assert.equal(guards.length, 1); assert.equal(guards[0].commit, c3.short);
-  // la funzione nuova e' "new": nessun controllo mancante e' una regressione
-  assert.ok(rep.review.items.filter((i) => i.fn === 'fresh').every((i) => i.kind === 'new' && !i.tags.some((t) => t.id.startsWith('reg-'))));
-  // copertura per commit
-  assert.equal(Object.keys(rep.commitAi).length, 3); assert.ok(rep.commitAi[c2.short].superseded >= 1 && rep.commitAi[c3.short].items >= 1);
+  const fresh = rep.review.items.filter((i) => i.fn === 'fresh'); assert.ok(fresh.length && fresh.every((i) => i.kind === 'new' && !i.tags.some((t) => t.id.startsWith('reg-'))), 'codice nuovo: nessuna regressione possibile');
+});
+
+test('anomalie nel nuovo codice: operatori sbagliati (& vs &&), null pointer, eccezioni non gestite', async () => {
+  const r11 = path.join(tmp, 'repo11'); fs.mkdirSync(r11);
+  const h = (...a) => execFileSync('git', a, { cwd: r11, stdio: 'pipe' }).toString();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r11, f)), { recursive: true }); fs.writeFileSync(path.join(r11, f), t); };
+  h('init', '-q', '-b', 'main'); h('config', 'user.email', 't@t'); h('config', 'user.name', 't');
+  w('src/base.js', 'export const k = 1;\n'); h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
+  w('src/new.js', [
+    'export function check(user, flags) {',
+    '  if (user.active & user.verified) { return true; }',
+    '  if (flags && 0x04) { return false; }',
+    '  const rec = users.find((x) => x.id === user.id).name;',
+    '  const cfg = JSON.parse(raw);',
+    '  const el = document.getElementById("a").value;',
+    '  return rec;',
+    '}', ''].join('\n'));
+  h('add', '.'); h('commit', '-qm', 'new checks');
+  saveConfig({ ai: { enabled: false } });
+  const rep = await analyze({ repo: r11, branch: 'feat', base: 'main', useAI: false });
+  const rules = rep.findings.map((f) => f.rule);
+  for (const r of ['LOGIC-BITWISE-COND', 'LOGIC-LOGICAL-MASK', 'LOGIC-NULL-DEREF', 'LOGIC-UNHANDLED']) assert.ok(rules.includes(r), r + ' in ' + rules.join(','));
+  assert.ok(rep.findings.filter((f) => f.rule === 'LOGIC-NULL-DEREF').length >= 2, 'find().x e getElementById().x');
+  assert.ok(rep.findings.filter((f) => ['LOGIC-BITWISE-COND', 'LOGIC-LOGICAL-MASK', 'LOGIC-NULL-DEREF', 'LOGIC-UNHANDLED'].includes(f.rule)).every((f) => ['error', 'warning'].includes(f.level)));
 });

@@ -230,7 +230,7 @@ export async function listModels(ai) {
  * con percorso fino all'endpoint). L'AI elenca solo cio' che NON e' ok. Un solo follow-up opzionale su UNA modifica
  * gia' inviata (contesto chiuso: pacchetto della funzione). Nulla fuori da questo perimetro.
  * ============================================================================ */
-const SYSTEM_G = 'Review CHANGES vs BRIEF/RULES (Rn). Lines: "@commit subject", then id|N new/M existing/D deleted|where|tags|path=>endpoint|rules|delta -old +new|^callers. N (new in this branch): only real bugs (null/undefined access, wrong logic), not missing checks. M (existed in reference): regressions, altered logic. Contradicts BRIEF: viol. JSON only, non-ok only: {"r":[[id,"risk|viol|unsure","max 12 words IT"]],"ask":[id]}';
+const SYSTEM_G = 'Post-development check of CHANGES vs BRIEF/RULES (Rn). Line: id|N new/M existing/D deleted|where|tags|path=>endpoint|rules|delta -old +new|^callers. Find: null/undefined access, unhandled exceptions, wrong operators (&& vs &, || vs |, = vs ==), and in M altered logic vs the reference. N must match BRIEF/RULES (viol). JSON only, non-ok only: {"r":[[id,"risk|viol|unsure","max 12 words IT"]],"ask":[id]}';
 function parseGuided(text) {
   const m = text.match(/\{[\s\S]*\}/); const e = { r: [], ask: [] }; if (!m) return e;
   try {
@@ -241,7 +241,6 @@ function parseGuided(text) {
 /** Minimo di token per far partire l'analisi guidata: prompt di sistema + risposta + un po' di contenuto. */
 export const minAnalysisTokens = (cfg) => estimate(SYSTEM_G) + cfg.budget.maxOutputTokens + 8 + 90;
 export const changeLine = (c, withRules = true, withDelta = true, withCaller = true) => `${c.id}|${c.k || 'M'}|${c.where}|${c.tags.join(',')}|${c.route || '-'}${withRules && c.rules?.length ? '|' + c.rules.join(',') : ''}${withDelta && c.delta ? '|' + c.delta : ''}${withCaller && withDelta && c.caller ? '|^' + c.caller : ''}`;
-const commitHeader = (c) => `@${c.commit || '-'} ${String(c.subject || '').slice(0, 40)}`.trim();
 
 /** rules: tutte le regole del documento; brief: testo del box; changes ordinate per priorita'. */
 export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
@@ -260,17 +259,14 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
   const brf = docsOk ? briefText(brief, Math.min(budget.docTokens, Math.floor(r0 * 0.25))) : '';
   const picked = docsOk ? pickRules(rules, changes, Math.min(budget.docTokens, Math.floor(r0 * 0.4))) : (changes.forEach((c) => { c.rules = []; }), []);
   const head = (brf ? `BRIEF ${brf}\n` : '') + (picked.length ? 'RULES\n' + picked.map((r) => `${r.id} ${r.text}`).join('\n') + '\n' : '');
-  // Si sceglie per priorita' dentro il budget, poi si stampa raggruppato per COMMIT (intestazione una volta sola).
-  const chosen = []; const hdrDone = new Set(); let used = estimate(head) + 3;
+  // Si sceglie per priorita' dentro il budget (prima/dopo e chiamanti solo se c'e' spazio).
+  const lines = []; let used = estimate(head) + 3;
   for (const c of changes) {
     const variants = metaOnly ? [changeLine(c, true, false)] : [changeLine(c, true, true, true), changeLine(c, true, true, false), changeLine(c, true, false)];
-    const hdr = hdrDone.has(c.commit) ? 0 : estimate(commitHeader(c)) + 1; let picked = null;
-    for (const [vi, l] of variants.entries()) { const t = estimate(l) + 1 + hdr; if (used + t <= r0) { picked = { c, l, t }; if (vi > 0) { if (vi >= 1) c.caller = vi >= 2 ? '' : c.caller; if (vi >= 2) c.delta = ''; if (vi === 1) c.caller = ''; } break; } }
-    if (!picked) continue; chosen.push(picked); used += picked.t; hdrDone.add(c.commit); res.sent.add(c.id);
+    let picked = null;
+    for (const [vi, l] of variants.entries()) { const t = estimate(l) + 1; if (used + t <= r0) { picked = { l, t }; if (vi >= 1) c.caller = ''; if (vi >= 2) c.delta = ''; break; } }
+    if (!picked) continue; lines.push(picked.l); used += picked.t; res.sent.add(c.id);
   }
-  chosen.sort((a, b) => (a.c.ci ?? 0) - (b.c.ci ?? 0) || a.c.id.localeCompare(b.c.id, undefined, { numeric: true }));
-  const lines = []; let lastCommit = null;
-  for (const { c, l } of chosen) { if (c.commit !== lastCommit) { lines.push(commitHeader(c)); lastCommit = c.commit; } lines.push(l); }
   res.skipped = changes.length - res.sent.size; res.rulesUsed = picked.filter((r) => changes.some((c) => res.sent.has(c.id) && c.rules.includes(r.id)));
   if (!lines.length) { res.errors.push(changes.length ? 'Nessuna modifica entra nel budget di token' : 'Nessuna modifica non banale da valutare: l\'AI non è stata chiamata'); return res; }
   try {

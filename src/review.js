@@ -117,96 +117,92 @@ export function describeChange(u) {
   else if (u.kind === 'new') head = `Nuova funzione ${name}${add[0] ? `: ${sum(add[0], 70)}` : ''}.`;
   else if (u.kind === 'removed') head = `La funzione ${name} esisteva e viene eliminata (${rem.length} righe).`;
   else if (u.kind === 'module') head = 'Modifica a livello di modulo (codice eseguito all\'import o all\'avvio).';
-  else head = `${name} esisteva già e viene modificata.${rem.length ? ` Prima: ${sum(rem[0])}${rem.length > 1 ? ` (+${rem.length - 1} righe)` : ''}.` : ' Prima: nessuna riga equivalente.'} ${add.length ? `Ora: ${sum(add[0])}${add.length > 1 ? ` (+${add.length - 1} righe)` : ''}.` : 'Ora: queste righe non ci sono più.'}`;
+  else head = `${name} esisteva già nel riferimento e viene modificata.${rem.length ? ` Prima: ${sum(rem[0])}${rem.length > 1 ? ` (+${rem.length - 1} righe)` : ''}.` : ' Non toglie righe esistenti:'} ${add.length ? `${rem.length ? 'Ora' : 'aggiunge'}: ${sum(add[0])}${add.length > 1 ? ` (+${add.length - 1} righe)` : ''}.` : 'Ora: queste righe non ci sono più.'}`;
   return [head, ...eff].join(' ');
 }
 
 
-const finalRemovedMap = (diff) => { const m = new Map(); for (const [f, d] of diff) m.set(f, new Set(d.hunks.flatMap((h) => h.removed.map((a) => norm(a.t))).filter((x) => x.length > 2))); return m; };
-const finalAddedMap = (diff) => { const m = new Map(); for (const [f, d] of diff) m.set(f, new Set(d.hunks.flatMap((h) => h.added.map((a) => norm(a.t))).filter((x) => x.length > 2))); return m; };
 const defNames = (lines) => new Set(lines.map((l) => defAt(l)?.name).filter(Boolean));
-const cap140 = (arr) => arr.map((l) => l.replace(/\s+$/, '').slice(0, 140));
-
 /**
- * REVISIONE BASATA SOLO SUI COMMIT del branch: per ogni commit, ogni funzione/file toccato diventa UNA voce con
- * lo stato PRIMA (il commit genitore), lo stato DOPO (il commit), se il codice esisteva gia' (modifica = rischio
- * regressione) o e' nuovo (rischio errori), una spiegazione e i tag di logica/regressione. Nessun codice fuori dai commit.
- * Le decisioni (consapevole / da fixare) sono salvate per contenuto.
+ * REVISIONE SU MODIFICHE NETTE (prima -> dopo), indipendente dai commit: ogni funzione/file toccato nel confronto
+ * con la baseline scelta diventa UNA voce con lo stato PRIMA (dalla baseline), lo stato DOPO, la spiegazione e
+ * i commit che l'hanno toccata. Le decisioni (consapevole / da fixare) sono salvate per contenuto.
  */
-export async function buildReview({ repo, mb, commits, perCommit, finalDiff, store, ignored, max = 500 }) {
-  const finals = finalAddedMap(finalDiff), finalsRem = finalRemovedMap(finalDiff);
-  let n = 0; const items = []; const rcache = new Map();
+export async function buildReview({ repo, mb, TO, status, finalDiff, commits, perCommit, findings, store, ignored, max = 500 }) {
+  const items = []; let n = 0; const rcache = new Map();
   const read = async (ref, f) => { const k = ref + '|' + f; if (!rcache.has(k)) rcache.set(k, (await G.readFileAt(repo, ref, f)).split('\n')); return rcache.get(k); };
   const push = (it) => items.push({ id: 'R' + ++n, ...it });
+  const norms = (arr) => new Set(arr.map((x) => norm(x.t)).filter((x) => x.length > 2));
+  const commitsFor = (file, addN, remN) => commits.filter((c) => !c.merge).filter((c) => { const d = perCommit.get(c.hash)?.diff.get(file); return d && d.hunks.some((h) => h.added.some((x) => addN.has(norm(x.t))) || h.removed.some((x) => remN.has(norm(x.t)))); }).map((c) => c.short);
   const hash = (...p) => crypto.createHash('sha1').update(p.join('\u0001')).digest('hex').slice(0, 14);
-  for (const c of commits) {
-    const a = perCommit.get(c.hash); if (!a || c.merge) continue;
-    const beforeRef = c.hash === G.WT ? 'HEAD' : `${c.hash}^`, afterRef = c.hash === G.WT ? G.WT : c.hash;
-    const seen = new Set();
-    for (const f of a.files) {
-      if (ignored(f.path)) continue;
-      const d = a.diff.get(f.path);
-      if (!d || !d.hunks.length) { // file eliminato / rinominato / binario
-        const tags = [];
-        if (f.status === 'D') tags.push(R.isTestPath(f.path) ? T('reg-testdel', 'Test eliminato', 'high', 'Un test in meno: la funzionalità resta coperta altrove?') : T('reg-filedel', 'File eliminato', R.isSourcePath(f.path) ? 'medium' : 'low', 'Verifica che nessun import o configurazione lo referenzi ancora.'));
-        else if (f.status === 'R') tags.push(T('trivial', 'File rinominato/spostato', 'none', ''));
-        else if (R.isSensitiveFile(f.path)) tags.push(T('sec-file', 'File sensibile', 'critical', 'Non deve stare nel repository.'));
-        else tags.push(T('trivial', 'File binario / senza modifiche di contenuto', 'none', ''));
-        const key = hash('file', f.status, f.path); if (seen.has(key)) continue; seen.add(key);
-        const u = { key, commit: c.short, file: f.path, oldPath: f.oldPath, fileStatus: f.status, kind: f.status === 'D' ? 'removed-file' : 'file', fn: '', newStart: 0, lines: [], extra: 0, before: [], after: [], tags, trivial: tags[0].id === 'trivial', superseded: false };
-        u.explain = describeChange(u); push(u); continue;
-      }
-      const src = R.langOf(f.path) !== 'other';
-      const after = src && f.status !== 'D' ? await read(afterRef, f.path) : [];
-      const before = src && f.status !== 'A' ? await read(beforeRef, f.oldPath || f.path) : [];
-      const afterDefs = defNames(after);
-      // RIFERIMENTO = branch di baseline (mb), non il commit genitore: una regressione esiste solo se il codice toccato
-      // esisteva nel riferimento. Togliere un `if` aggiunto da un commit precedente di questo branch non e' una regressione.
-      const baseLines = src && f.status !== 'A' && mb ? await read(mb, f.oldPath || f.path) : [];
-      const baseSet = new Set(baseLines.map((l) => norm(l)).filter((q) => q.length > 2)); const baseDefs = defNames(baseLines);
-      const mk = (x) => {
-        const lines = [...x.removed.map((r) => ({ k: '-', n: r.n, t: r.t.slice(0, 220), own: src && baseSet.size > 0 && !baseSet.has(norm(r.t)) })), ...x.added.map((r) => ({ k: '+', n: r.n, t: r.t.slice(0, 220) }))];
-        const removedBase = baseSet.size || !src ? x.removed.filter((r) => baseSet.has(norm(r.t))) : x.removed; // solo le righe che esistevano nel riferimento
-        const cl = classify(f.path, { added: x.added, removed: removedBase });
-        const lo = Math.min(...x.ranges.map((r) => r[0])), hi = Math.max(...x.ranges.map((r) => r[1]));
-        const rf = a.findings.filter((y) => y.file === f.path && y.line >= lo && y.line <= hi && y.severity !== 'info');
-        const tags = [...rf.map((y) => ({ id: y.rule, label: y.message, sev: y.severity, hint: 'Segnalazione delle regole statiche: correggi nel codice.', detail: y.code || '', rule: true })), ...cl.tags];
-        const addN = x.added.map((r) => norm(r.t)).filter((q) => q.length > 2), remN = x.removed.map((r) => norm(r.t)).filter((q) => q.length > 2);
-        const set = finals.get(f.path), rset = finalsRem.get(f.path);
-        const superseded = addN.length > 0 ? !(set && addN.some((q) => set.has(q))) : remN.length > 0 && !(rset && remN.some((q) => rset.has(q)));
-        const u = { key: hash(f.path, x.kind, x.fn, remN.join('|'), '--', addN.join('|')), commit: c.short, file: f.path, oldPath: f.oldPath, fileStatus: f.status, kind: x.kind, fn: x.fn || '', defs: x.defs, newStart: x.ranges[0][0], oldStart: x.oldStart, lines: lines.slice(0, 60), extra: Math.max(0, lines.length - 60), before: cap140(x.before || []), after: cap140(x.after || []), tags, trivial: cl.trivial && !rf.length, superseded };
-        u.explain = describeChange(u); return u;
-      };
-      if (f.status === 'A') { const added = d.hunks.flatMap((h) => h.added); const u = mk({ kind: 'new-file', removed: [], added, ranges: [[1, Math.max(1, added.length)]], after: after.slice(0, 40), defs: [...afterDefs].slice(0, 12) }); if (!seen.has(u.key)) { seen.add(u.key); push(u); } continue; }
-      const groups = new Map(); const removedUnits = [];
-      for (const h of d.hunks) {
-        const remDefs = h.removed.map((r) => defAt(r.t)?.name).filter((nm) => nm && !afterDefs.has(nm));
-        if (src && remDefs.length && !h.added.length) { const nm = remDefs.find((q) => baseDefs.has(q)); if (!nm) continue; /* funzione creata e poi tolta in questo branch: nulla da segnalare */ const di = baseLines.findIndex((l) => defAt(l)?.name === nm); removedUnits.push({ kind: 'removed', fn: nm, removed: h.removed, added: [], ranges: [[h.newStart, h.newStart + 1]], oldStart: h.oldStart, before: di >= 0 ? bodyRange(baseLines, di, 40) : [], after: [] }); continue; }
-        let enc = { type: 'module' };
-        if (src && after.length) { const idx = Math.min(Math.max(0, (h.added[0]?.n ?? h.newStart) - 1), after.length - 1); enc = enclosing(after, idx, f.path); }
-        const key = enc.type === 'fn' ? 'fn:' + enc.name : enc.type === 'endpoint' ? 'ep:' + enc.label : 'module';
-        let g = groups.get(key); if (!g) { g = { enc, hunks: [] }; groups.set(key, g); } g.hunks.push(h);
-      }
-      for (const g of groups.values()) {
-        const added = g.hunks.flatMap((h) => h.added), removed = g.hunks.flatMap((h) => h.removed); const ranges = g.hunks.map((h) => [h.newStart, h.newStart + Math.max(1, h.added.length)]);
-        let kind = 'module', fn = '', bef = [], aft = [];
-        if (g.enc.type === 'fn') { fn = g.enc.name; kind = baseDefs.has(fn) ? 'modified' : 'new'; const bi = baseLines.findIndex((l) => defAt(l)?.name === fn); if (bi >= 0) bef = bodyRange(baseLines, bi, 40); aft = bodyRange(after, g.enc.line - 1, 40); }
-        else if (g.enc.type === 'endpoint') { kind = 'modified'; fn = g.enc.handler || g.enc.label; aft = after.slice(Math.max(0, g.enc.line - 1), g.enc.line + 12); const bi = before.findIndex((l) => endpointInLine(l)?.label === g.enc.label); if (bi >= 0) bef = before.slice(bi, bi + 12); }
-        else if (src) { aft = after.slice(Math.max(0, g.hunks[0].newStart - 3), g.hunks[0].newStart + 12); bef = before.slice(Math.max(0, g.hunks[0].oldStart - 3), g.hunks[0].oldStart + 12); }
-        const u = mk({ kind, fn, removed, added, ranges, oldStart: g.hunks[0].oldStart, before: bef, after: aft });
-        if (!seen.has(u.key)) { seen.add(u.key); push(u); }
-      }
-      for (const r of removedUnits) { const u = mk(r); if (!seen.has(u.key)) { seen.add(u.key); push(u); } }
+
+  for (const f of status) {
+    if (ignored(f.path)) continue;
+    const d = finalDiff.get(f.path);
+    if (!d || !d.hunks.length) { // file eliminato / rinominato / binario
+      const tags = [];
+      if (f.status === 'D') tags.push(R.isTestPath(f.path) ? T('reg-testdel', 'Test eliminato', 'high', 'Un test in meno: la funzionalità resta coperta altrove?') : T('reg-filedel', 'File eliminato', R.isSourcePath(f.path) ? 'medium' : 'low', 'Verifica che nessun import o configurazione lo referenzi ancora.'));
+      else if (f.status === 'R') tags.push(T('trivial', 'File rinominato/spostato', 'none', ''));
+      else if (R.isSensitiveFile(f.path)) tags.push(T('sec-file', 'File sensibile', 'critical', 'Non deve stare nel repository.'));
+      else tags.push(T('trivial', 'File binario / senza modifiche di contenuto', 'none', ''));
+      const u = { key: hash('file', f.status, f.path), commit: commitsFor(f.path, new Set(), new Set()).at(-1) || '', commits: [], file: f.path, oldPath: f.oldPath, fileStatus: f.status, kind: f.status === 'D' ? 'removed-file' : 'file', fn: '', newStart: 0, lines: [], extra: 0, before: [], after: [], tags, trivial: tags[0].id === 'trivial' };
+      u.explain = describeChange(u); push(u); continue;
     }
+    const after = f.status === 'D' ? [] : await read(TO, f.path);
+    const before = f.status === 'A' ? [] : await read(mb, f.oldPath || f.path);
+    const beforeDefs = defNames(before), afterDefs = defNames(after);
+    const cap = (arr) => arr.map((l) => l.replace(/\s+$/, '').slice(0, 140));
+    const mk = (fields) => {
+      const lines = [...fields.removed.map((x) => ({ k: '-', n: x.n, t: x.t.slice(0, 220) })), ...fields.added.map((x) => ({ k: '+', n: x.n, t: x.t.slice(0, 220) }))];
+      const cl = classify(f.path, { added: fields.added, removed: fields.removed });
+      const lo = Math.min(...fields.ranges.map((r) => r[0])), hi = Math.max(...fields.ranges.map((r) => r[1]));
+      const rf = findings.filter((x) => x.file === f.path && x.line >= lo && x.line <= hi && x.severity !== 'info' && !x.rule.startsWith('REV-') && x.rule !== 'REG-IMPACT');
+      const tags = [...rf.map((x) => ({ id: x.rule, label: x.message, sev: x.severity, hint: 'Segnalazione delle regole statiche: correggi nel codice.', detail: x.code || '', rule: true })), ...cl.tags];
+      const addN = norms(fields.added), remN = norms(fields.removed); const cs = commitsFor(f.path, addN, remN);
+      const u = { key: hash(f.path, fields.kind, fields.fn, [...remN].join('|'), '--', [...addN].join('|')), commit: cs.at(-1) || (fields.local ? 'locale' : ''), commits: cs, file: f.path, oldPath: f.oldPath, fileStatus: f.status, kind: fields.kind, fn: fields.fn || '', defs: fields.defs, newStart: fields.ranges[0][0], lines: lines.slice(0, 60), extra: Math.max(0, lines.length - 60), before: cap(fields.before || []), after: cap(fields.after || []), tags, trivial: cl.trivial && !rf.length };
+      u.explain = describeChange(u); return u;
+    };
+    if (f.status === 'A') { // file nuovo: una voce
+      const added = d.hunks.flatMap((h) => h.added);
+      push(mk({ kind: 'new-file', fn: '', removed: [], added, ranges: [[1, Math.max(1, added.length)]], after: after.slice(0, 40), defs: [...afterDefs].slice(0, 12) })); continue;
+    }
+    // raggruppa gli hunk per funzione che li contiene (stato DOPO)
+    const groups = new Map(); const removedUnits = [];
+    for (const h of d.hunks) {
+      const remDefs = h.removed.map((x) => defAt(x.t)?.name).filter((nm) => nm && !afterDefs.has(nm));
+      if (remDefs.length && !h.added.length) { // funzione eliminata
+        const nm = remDefs[0]; const di = before.findIndex((l) => defAt(l)?.name === nm);
+        removedUnits.push({ kind: 'removed', fn: nm, removed: h.removed, added: [], ranges: [[h.newStart, h.newStart + 1]], before: di >= 0 ? bodyRange(before, di, 40) : [], after: [], local: TO === G.WT }); continue;
+      }
+      const idx = Math.min(Math.max(0, (h.added[0]?.n ?? h.newStart) - 1), Math.max(0, after.length - 1));
+      const enc = enclosing(after, idx, f.path);
+      const key = enc.type === 'fn' ? 'fn:' + enc.name : enc.type === 'endpoint' ? 'ep:' + enc.label : 'module';
+      let g = groups.get(key); if (!g) { g = { enc, hunks: [] }; groups.set(key, g); } g.hunks.push(h);
+    }
+    for (const [key, g] of groups) {
+      const added = g.hunks.flatMap((h) => h.added), removed = g.hunks.flatMap((h) => h.removed);
+      const ranges = g.hunks.map((h) => [h.newStart, h.newStart + Math.max(1, h.added.length)]);
+      let kind = 'module', fn = '', bef = [], aft = [];
+      if (g.enc.type === 'fn') {
+        fn = g.enc.name; const existed = beforeDefs.has(fn);
+        kind = existed ? 'modified' : 'new';
+        const bi = before.findIndex((l) => defAt(l)?.name === fn); if (bi >= 0) bef = bodyRange(before, bi, 40);
+        aft = bodyRange(after, g.enc.line - 1, 40);
+      } else if (g.enc.type === 'endpoint') { kind = 'modified'; fn = g.enc.handler || g.enc.label; aft = after.slice(Math.max(0, g.enc.line - 1), g.enc.line + 12); const bi = before.findIndex((l) => endpointInLine(l)?.label === g.enc.label); if (bi >= 0) bef = before.slice(bi, bi + 12); }
+      else { aft = after.slice(Math.max(0, g.hunks[0].newStart - 3), g.hunks[0].newStart + 12); bef = before.slice(Math.max(0, g.hunks[0].oldStart - 3), g.hunks[0].oldStart + 12); }
+      push(mk({ kind, fn, removed, added, ranges, before: bef, after: aft, local: TO === G.WT }));
+    }
+    for (const r of removedUnits) push(mk(r));
   }
+  // livello + stato (decisioni precedenti)
   for (const it of items) {
     const sev = maxSev(it.tags);
     it.level = it.trivial ? 'trivial' : sev >= 4 || it.tags.some((t) => t.rule && sev >= 3) ? 'problem' : 'check';
-    const s = store[it.key]; it.state = it.superseded ? 'superseded' : s && (s.state === 'aware' || s.state === 'fix') ? s.state : 'open'; if (s?.note) it.note = s.note;
+    const s = store[it.key]; it.state = s && (s.state === 'aware' || s.state === 'fix') ? s.state : 'open'; if (s?.note) it.note = s.note;
   }
   let list = items, truncated = 0;
   if (items.length > max) { const keep = items.filter((i) => i.level !== 'trivial'); list = [...keep, ...items.filter((i) => i.level === 'trivial')].slice(0, max); truncated = items.length - list.length; list.sort((a, b) => +a.id.slice(1) - +b.id.slice(1)); }
-  const active = new Set(list.filter((i) => i.state !== 'superseded').map((i) => i.key)); const resolved = [];
+  const active = new Set(list.map((i) => i.key)); const resolved = [];
   for (const [k, v] of Object.entries(store)) if (v.state === 'fix' && !active.has(k)) { resolved.push({ key: k, file: v.file, label: v.label }); store[k] = { ...v, state: 'resolved', at: new Date().toISOString() }; }
   return { items: list, resolved, truncated };
 }
@@ -223,6 +219,6 @@ export function reviewStats(items) {
 
 export function reviewChecklistItem(st) {
   const status = !st.total ? 'pass' : st.blocking ? 'fail' : st.toDecide ? 'warn' : 'pass';
-  const detail = !st.total ? 'nessuna modifica da rivedere' : `${st.total - st.toDecide}/${st.total} decise · ${st.blocking} problemi bloccanti · ${st.fix} da fixare · ${st.superseded} riscritte nei commit successivi`;
+  const detail = !st.total ? 'nessuna modifica da rivedere' : `${st.total - st.toDecide}/${st.total} decise · ${st.blocking} problemi bloccanti · ${st.fix} da fixare`;
   return { id: 'c14', title: 'Revisione di ogni modifica (riga per riga, commit per commit)', status, detail };
 }

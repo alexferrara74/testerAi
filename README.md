@@ -47,12 +47,15 @@ Il limite è un **contatore mensile persistente** (`~/.testerai/usage.json`, si 
 - **Cache** su disco: stessa richiesta = 0 token. Il test di connessione costa ~15 token e viene contato.
 - Disattiva "Usa AI" per un'analisi completamente gratuita.
 
-## Logica: solo i commit, con la baseline scelta da te
-- **Baseline di confronto**: la scegli tu (branch, oppure un tag/commit scritto a mano). Il tool non decide al posto tuo: il branch dedotto è solo un suggerimento.
-- **Si analizzano solo i commit** del branch dopo il punto di stacco dalla baseline (`git merge-base`). Le modifiche locali non committate sono escluse di default (opzione in Configurazione per includerle). Questo riduce codice, tempo e token.
-- **Ogni commit è confrontato con il suo stato precedente (il genitore)**: per ogni funzione toccata vedi *com'era prima* e *com'è ora*, se il codice **esisteva già** (rischio regressione) o è **nuovo** (rischio errori), una **spiegazione in italiano** di cosa fa la modifica e quali effetti ha (generata in locale, 0 token) e, con un clic, una **spiegazione AI** a contesto chiuso (solo su tua richiesta; limite per spiegazione configurabile in Configurazione → «Max per spiegazione AI», default 400, sempre entro la quota mensile). Per le modifiche su codice esistente il tool risale fino agli endpoint (vedi sotto).
-- **Confermi o rigetti** ogni modifica («Confermo» / «Rigetto / da fixare»); le decisioni sopravvivono alle ri-analisi.
-- **Errori e warning**: ogni segnalazione ha un livello. *Errore* = sintassi (`node --check`, JSON, Python `ast`, `bash -n`: solo parsing, mai esecuzione; segnalati solo se introdotti dal commit), logica certa (assegnazione in condizione, confronto con NaN, divisione per zero, codice irraggiungibile…), **violazione del documento** (frasi come «vietato usare `eval`» diventano controlli automatici sul codice aggiunto; più le violazioni rilevate dall'AI) e problemi gravi di sicurezza. *Warning* = da valutare (off-by-one, forEach async, rischi dell'AI…). Il documento di analisi e il prompt «Cosa andava fatto» guidano l'AI e i controlli.
+## A cosa serve
+Un **supporto post-sviluppo**, non una revisione commit per commit. A sviluppo finito confronti il tuo branch con la **baseline che scegli tu** (branch, tag o commit) e il tool risponde a tre domande:
+1. **Ho fatto regressioni su logiche già esistenti?** — codice che esisteva nel riferimento e che ora ha una logica alterata: controlli o gestione errori tolti, operatori e soglie cambiati, test indeboliti, funzioni eliminate o con firma cambiata ancora usate. Per ogni modifica vedi *com'era nel riferimento* e *com'è ora*, e il tool risale ai **chiamanti fino agli endpoint**.
+2. **Il nuovo codice ha anomalie?** — accessi a `null`/`undefined` (null pointer: `find()`, `match()`, `getElementById()`, `Map.get()`…), **eccezioni non gestite** (`JSON.parse`, `parseInt`… senza `try/catch`), **operatori sbagliati** (`&` al posto di `&&` e viceversa, `|` / `||`, `=` al posto di `==`), assegnazioni in condizione, divisioni per zero, codice irraggiungibile, **errori di sintassi**.
+3. **Il nuovo sviluppo è coerente con il documento e il prompt?** — i divieti del documento diventano controlli automatici; l'AI valuta se ogni modifica rispetta ciò che andava fatto.
+
+**Il confronto è sempre sul risultato finale rispetto al riferimento**: i commit servono solo a delimitare cosa è stato toccato (e si vedono come attribuzione e nella scheda *Cronologia*). Se aggiungi un `if` e poi lo togli, o se un metodo è nuovo in questo branch, non c'è nessuna regressione: per il codice nuovo contano solo le anomalie; per quello esistente, solo ciò che cambia rispetto al riferimento. Le modifiche locali non committate sono escluse di default (opzione in Configurazione).
+
+Ogni modifica ha una **spiegazione in italiano** (locale, 0 token) di cosa fa e dell'effetto; con un clic una spiegazione AI a contesto chiuso (limite configurabile). Per ogni modifica **confermi o rigetti**; le decisioni sopravvivono alle ri-analisi. Errori e warning sono distinti; la checklist mostra solo i problemi.
 
 ## Cosa viene analizzato (e cosa no)
 Solo i **commit del branch** (dal punto di stacco dal branch base) e le **modifiche locali non committate** («in pancia»: staged, unstaged e file nuovi, come voce `locale`, solo se sei sul branch analizzato). Il resto del codice non viene analizzato né inviato all'AI: viene solo *interrogato localmente* (`git grep`) per capire chi usa ciò che hai toccato; all'AI arriva soltanto il piccolo perimetro descritto qui sotto.
@@ -60,13 +63,9 @@ Solo i **commit del branch** (dal punto di stacco dal branch base) e le **modifi
 ## Limiti di token: minimi e coerenza
 Il pannello **non accetta valori sotto il minimo** con cui l'AI riesce a partire (circa 300 token per analisi/chiamata con output 80; ≥300 per una spiegazione; output 40–190): il valore viene portato al minimo e segnalato, e il minimo è scritto accanto a ogni campo. La catena *mese ≥ analisi ≥ chiamata* resta coerente: **vince il campo che modifichi** (es. alzi «Max per chiamata» → «Max per analisi» si alza di conseguenza; abbassi «Max per analisi» → «Max per chiamata» si adegua), con un avviso che elenca cosa è cambiato.
 
-## Riferimento e commit: cosa è una regressione
-- Il **riferimento** è la baseline che scegli, non il commit precedente. **Regressione** = si altera codice che *esisteva nel riferimento*. Se in un commit aggiungi un `if` e in uno successivo lo togli, o se il metodo è **nuovo in questo branch**, non viene segnalata nessuna regressione: per il codice nuovo conta lo stato finale e l'AI cerca solo errori reali (accesso a null/undefined, logica sbagliata), non controlli mancanti.
-- Le modifiche poi riscritte o annullate da un commit successivo non vengono inviate all'AI. Per ogni commit, nella scheda Commit e in Revisione, vedi cosa ha valutato l'AI («3/3 modifiche valutate», «nulla da valutare: riscritto da commit successivi», «fuori budget»…).
-
 ## Come ragiona l'AI (riassunto)
 1. **Poche centinaia di token**, guidata solo da ciò che scrivi («Cosa andava fatto») e dal documento: una chiamata compatta con le sole regole pertinenti.
-2. **Commit per commit**: il prompt raggruppa le modifiche per commit (`@hash oggetto`) e l'AI le giudica rispetto all'intento del commit e al prompt; una voce per commit e per funzione.
+2. **Risultato finale vs riferimento**: una riga per funzione modificata (con *N* nuova / *M* esistente / *D* eliminata), non per commit; l'AI cerca null pointer, eccezioni non gestite, operatori sbagliati e, su codice esistente, logica alterata rispetto al riferimento; sul nuovo verifica la coerenza con documento e prompt.
 3. **Modifica di codice esistente → solo il metodo e i suoi chiamanti**: per ogni voce vede la riga prima/dopo e fino a 3 chiamanti diretti con la riga di chiamata (`^chiamante: chiamata`); se chiede approfondimenti riceve il pacchetto del metodo (prima/dopo) e dei chiamanti diretti. I metodi *richiamati* dal metodo modificato non vengono inviati (opzione in Configurazione). Nient'altro del codice lascia il PC.
 
 ## Impatto fino all'endpoint
