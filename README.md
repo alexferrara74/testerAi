@@ -57,6 +57,9 @@ Il limite è un **contatore mensile persistente** (`~/.testerai/usage.json`, si 
 ## Cosa viene analizzato (e cosa no)
 Solo i **commit del branch** (dal punto di stacco dal branch base) e le **modifiche locali non committate** («in pancia»: staged, unstaged e file nuovi, come voce `locale`, solo se sei sul branch analizzato). Il resto del codice non viene analizzato né inviato all'AI: viene solo *interrogato localmente* (`git grep`) per capire chi usa ciò che hai toccato; all'AI arriva soltanto il piccolo perimetro descritto qui sotto.
 
+## Limiti di token: minimi e coerenza
+Il pannello **non accetta valori sotto il minimo** con cui l'AI riesce a partire (circa 280 token per analisi/chiamata con output 80; ≥300 per una spiegazione; output 40–190): il valore viene portato al minimo e segnalato, e il minimo è scritto accanto a ogni campo. La catena *mese ≥ analisi ≥ chiamata* resta coerente: **vince il campo che modifichi** (es. alzi «Max per chiamata» → «Max per analisi» si alza di conseguenza; abbassi «Max per analisi» → «Max per chiamata» si adegua), con un avviso che elenca cosa è cambiato.
+
 ## Come ragiona l'AI (riassunto)
 1. **Poche centinaia di token**, guidata solo da ciò che scrivi («Cosa andava fatto») e dal documento: una chiamata compatta con le sole regole pertinenti.
 2. **Commit per commit**: il prompt raggruppa le modifiche per commit (`@hash oggetto`) e l'AI le giudica rispetto all'intento del commit e al prompt; una voce per commit e per funzione.

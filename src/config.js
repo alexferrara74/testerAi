@@ -70,6 +70,12 @@ export function loadConfig() {
 
 const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
 
+// Minimi sotto i quali l'AI non riesce a partire: la configurazione NON puo' scendere sotto questi valori.
+export const LIMITS = { systemTokens: 100, minOutput: 40, maxOutput: 190, contentTokens: 90, explainMin: 300 };
+export const minAnalysis = (out = 80) => LIMITS.systemTokens + out + 8 + LIMITS.contentTokens;
+let adjusted = [];
+export const takeAdjustments = () => { const a = adjusted; adjusted = []; return a; };
+
 export function saveConfig(patch) {
   const cur = loadConfig();
   if (patch.ai && patch.ai.apiKey === '********') delete patch.ai.apiKey; // il FE non ritrasmette il segreto
@@ -86,12 +92,20 @@ export function saveConfig(patch) {
   next.analysis.impact.maxDepth = num(next.analysis.impact.maxDepth, 1, 12, 6); next.analysis.impact.maxNodes = num(next.analysis.impact.maxNodes, 10, 1000, 150); next.analysis.impact.maxItems = num(next.analysis.impact.maxItems, 5, 500, 80);
   next.analysis.maxReviewItems = num(next.analysis.maxReviewItems, 20, 5000, 500);
   next.analysis.maxCommits = num(next.analysis.maxCommits, 1, 1000, 100);
-  const b = next.budget;
-  b.monthlyTokens = num(b.monthlyTokens, 100, 1e9, 2000);
-  b.perAnalysisTokens = num(b.perAnalysisTokens, 50, b.monthlyTokens, 500);
-  b.maxContextTokens = num(b.maxContextTokens, 150, b.perAnalysisTokens, 600);
-  b.maxOutputTokens = num(b.maxOutputTokens, 10, Math.floor(b.maxContextTokens / 2), 80);
-  b.explainTokens = num(b.explainTokens, 100, b.monthlyTokens, 400);
+  const b = next.budget; const req = { ...b }; adjusted = [];
+  const out = num(b.maxOutputTokens, LIMITS.minOutput, LIMITS.maxOutput, 80); const minA = minAnalysis(out);
+  const changed = (k) => Number(req[k]) !== Number(cur.budget[k]);
+  // Catena mese >= analisi >= chiamata. Vince il campo che l'utente ha appena MODIFICATO: gli altri si adeguano
+  // (prima un valore piu' alto veniva riportato in silenzio al campo piu' basso, es. sempre 150).
+  let ctx = num(b.maxContextTokens, minA, 1e9, 600), per = num(b.perAnalysisTokens, minA, 1e9, 500), mon = num(b.monthlyTokens, minA, 1e9, 2000);
+  if (changed('maxContextTokens')) { per = Math.max(per, ctx); mon = Math.max(mon, per); }
+  else if (changed('perAnalysisTokens')) { ctx = Math.min(ctx, per); mon = Math.max(mon, per); }
+  else if (changed('monthlyTokens')) { per = Math.min(per, mon); ctx = Math.min(ctx, per); }
+  else { per = Math.min(per, mon); ctx = Math.min(ctx, per); }
+  b.maxOutputTokens = out; b.maxContextTokens = ctx; b.perAnalysisTokens = per; b.monthlyTokens = mon;
+  b.explainTokens = num(b.explainTokens, Math.min(LIMITS.explainMin, mon), mon, 400);
+  const NAMES = { monthlyTokens: 'Quota mensile', perAnalysisTokens: 'Max per analisi', maxContextTokens: 'Max per chiamata', maxOutputTokens: 'Output max', explainTokens: 'Max per spiegazione AI' };
+  for (const [k, label] of Object.entries(NAMES)) if (Number.isFinite(Number(req[k])) && Number(req[k]) !== b[k]) adjusted.push(`${label}: ${Math.round(Number(req[k]))} → ${b[k]} (${Number(req[k]) < b[k] ? (['perAnalysisTokens', 'monthlyTokens'].includes(k) && changed('maxContextTokens') || k === 'monthlyTokens' && changed('perAnalysisTokens') ? 'alzato per restare coerente con il campo modificato' : 'minimo consentito') : 'adeguato al campo modificato'})`);
   b.maxCalls = num(b.maxCalls, 1, 50, 2);
   b.maxRounds = num(b.maxRounds, 0, 3, 1);
   b.docTokens = num(b.docTokens, 0, Math.floor(b.maxContextTokens / 2), 200);
@@ -101,5 +115,5 @@ export function saveConfig(patch) {
 }
 
 export function publicConfig(c = loadConfig()) {
-  return { ...c, ai: { ...c.ai, apiKey: c.ai.apiKey ? '********' : '' } };
+  return { ...c, limits: { minAnalysis: minAnalysis(c.budget.maxOutputTokens), minExplain: Math.min(LIMITS.explainMin, c.budget.monthlyTokens), minOutput: LIMITS.minOutput, maxOutput: LIMITS.maxOutput }, ai: { ...c.ai, apiKey: c.ai.apiKey ? '********' : '' } };
 }

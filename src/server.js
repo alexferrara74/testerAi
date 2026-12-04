@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, saveConfig, publicConfig, ROOT } from './config.js';
+import { loadConfig, saveConfig, publicConfig, takeAdjustments, ROOT } from './config.js';
 import * as G from './git.js';
 import { analyze, PHASES, listReports, getReport, setChecked, setReviewState, saveExplain, toMarkdown } from './analyzer.js';
 import { diagnose, listModels, explainChange, minAnalysisTokens } from './ai.js';
@@ -77,7 +77,7 @@ export function createServer() {
       }
       if (u.pathname === '/api/config') {
         if (req.method === 'GET') return send(res, 200, publicConfig());
-        if (req.method === 'PUT') return send(res, 200, publicConfig(saveConfig(await readBody(req))));
+        if (req.method === 'PUT') { const saved = saveConfig(await readBody(req)); return send(res, 200, { ...publicConfig(saved), adjusted: takeAdjustments() }); }
       }
       if (req.method === 'POST' && u.pathname === '/api/config/test') {
         const steps = await diagnose(loadConfig());

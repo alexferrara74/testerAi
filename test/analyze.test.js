@@ -468,13 +468,15 @@ test('errori e warning su sola base commit: sintassi, logica, divieti del docume
   assert.ok(estimate(seen[0]) <= 600 && ex.spent <= 500);
   assert.equal(saveExplain(rep.id, tot.key, ex).aiExplain.risk.length > 0, true);
   // limiti "per analisi"/"per chiamata" bassi NON bloccano la spiegazione: conta solo il residuo mensile
-  saveConfig({ budget: { perAnalysisTokens: 100, maxContextTokens: 200, explainTokens: 400 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 17, calls: 1, log: [] }));
+  saveConfig({ budget: { perAnalysisTokens: 300, maxContextTokens: 300, explainTokens: 400 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 17, calls: 1, log: [] }));
   const ex2 = await explainChange(loadConfig(), tot, { brief: '', rules: [] }); assert.match(ex2.does, /Restituisce 0/);
   fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1900, calls: 1, log: [] }));
   await assert.rejects(explainChange(loadConfig(), tot, { brief: '', rules: [] }), /Quota mensile quasi esaurita: restano 100/);
   // il limite per spiegazione e' configurabile: troppo basso -> messaggio che indica dove cambiarlo; alzato -> funziona
-  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}'); saveConfig({ budget: { explainTokens: 150 } });
-  assert.equal(loadConfig().budget.explainTokens, 150);
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
+  saveConfig({ budget: { explainTokens: 150 } }); assert.equal(loadConfig().budget.explainTokens, 300, 'sotto il minimo non si puo scendere');
+  // difesa in profondita': se il file di configurazione viene modificato a mano con un valore troppo basso, il messaggio lo dice
+  { const f = path.join(process.env.TESTERAI_DATA, 'config.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8')); c.budget.explainTokens = 150; fs.writeFileSync(f, JSON.stringify(c)); }
   await assert.rejects(explainChange(loadConfig(), tot, { brief: '', rules: [] }), /limite per spiegazione \(150 token\) è troppo basso/);
   saveConfig({ budget: { explainTokens: 600 } }); seen.length = 0;
   const ex3 = await explainChange(loadConfig(), tot, { brief: '', rules: [] }); assert.ok(ex3.spent <= 600 && estimate(seen[0]) <= 600 - 110 - 8);
@@ -538,13 +540,34 @@ test('quota troppo bassa: il messaggio dice quale limite alzare e di quanto; pro
   const r9 = path.join(tmp, 'repo9'); // riuso del repo con piu' commit
   fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
   saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', perAnalysisTokens: 150, maxContextTokens: 150, maxOutputTokens: 40, maxCalls: 2 } });
-  const need = minAnalysisTokens(loadConfig()); assert.ok(need <= 230, 'minimo contenuto: ' + need);
+  const need = minAnalysisTokens(loadConfig()); assert.ok(need <= 240, 'minimo contenuto: ' + need);
+  const { LIMITS, minAnalysis } = await import('../src/config.js'); const { estimate: est } = await import('../src/tokens.js');
+  assert.ok(loadConfig().budget.perAnalysisTokens >= minAnalysis(40) && loadConfig().budget.maxContextTokens >= minAnalysis(40), 'la configurazione non scende sotto il minimo');
+  { const f = path.join(process.env.TESTERAI_DATA, 'config.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8')); c.budget.perAnalysisTokens = 150; c.budget.maxContextTokens = 150; fs.writeFileSync(f, JSON.stringify(c)); }
   const rep = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'Aggiornare il prezzo.' });
   assert.equal(rep.ai.used, false);
   assert.match(rep.ai.note, /limite per analisi \(150 token\) è troppo basso.*almeno ~\d+.*Max per analisi/, rep.ai.note);
   // con residuo mensile basso il messaggio cambia
-  saveConfig({ budget: { perAnalysisTokens: 500, maxContextTokens: 600 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1950, calls: 1, log: [] }));
+  saveConfig({ budget: { perAnalysisTokens: 500, maxContextTokens: 600 } }); assert.equal(loadConfig().budget.perAnalysisTokens, 600, 'vince il campo modificato (ctx 600): analisi alzata'); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1950, calls: 1, log: [] }));
   const rep2 = await analyze({ repo: r9, branch: 'feat', base: 'main', useAI: true, note: 'x' });
   assert.match(rep2.ai.note, /Quota mensile quasi esaurita: restano 50/);
   saveConfig({ ai: { enabled: false } });
+});
+
+test('configurazione: minimi non aggirabili; il campo modificato vince, nessun valore riportato in silenzio a 150', async () => {
+  const { LIMITS, minAnalysis, takeAdjustments } = await import('../src/config.js'); const { loadConfig } = await import('../src/config.js'); const { estimate } = await import('../src/tokens.js');
+  const fsx = await import('node:fs'); const src = fsx.readFileSync(new URL('../src/ai.js', import.meta.url), 'utf8');
+  const sys = (n) => src.match(new RegExp(`const ${n} = '([\\s\\S]*?)';\\n`))[1].replace(/\\"/g, '"');
+  assert.ok(estimate(sys('SYSTEM_G')) <= LIMITS.systemTokens, 'systemTokens copre il prompt guidato: ' + estimate(sys('SYSTEM_G')));
+  assert.ok(estimate(sys('SYSTEM_E')) + 110 + 8 + LIMITS.contentTokens <= LIMITS.explainMin + 1, 'explainMin copre la spiegazione: ' + estimate(sys('SYSTEM_E')));
+  saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 300, maxContextTokens: 300, maxOutputTokens: 80, explainTokens: 400 } }); takeAdjustments();
+  // alzare SOLO "per chiamata" sopra "per analisi": prima tornava a 300 (il valore piu' basso)
+  saveConfig({ budget: { maxContextTokens: 600 } }); let b = loadConfig().budget; assert.equal(b.maxContextTokens, 600); assert.equal(b.perAnalysisTokens, 600); assert.ok(takeAdjustments().some((m) => /Max per analisi: 300 → 600/.test(m)));
+  // abbassare "per analisi" abbassa "per chiamata" (vince il campo modificato)
+  saveConfig({ budget: { perAnalysisTokens: 350 } }); b = loadConfig().budget; assert.equal(b.perAnalysisTokens, 350); assert.equal(b.maxContextTokens, 350);
+  // sotto il minimo: portato al minimo e segnalato
+  saveConfig({ budget: { perAnalysisTokens: 100, maxContextTokens: 120, maxOutputTokens: 5, explainTokens: 10 } }); b = loadConfig().budget; const adj = takeAdjustments();
+  assert.equal(b.maxOutputTokens, LIMITS.minOutput); assert.ok(b.perAnalysisTokens >= minAnalysis(LIMITS.minOutput) && b.maxContextTokens >= minAnalysis(LIMITS.minOutput) && b.explainTokens >= LIMITS.explainMin);
+  assert.ok(adj.some((m) => /minimo consentito/.test(m)), adj.join(' | '));
+  saveConfig({ budget: { monthlyTokens: 2000, perAnalysisTokens: 500, maxContextTokens: 600, maxOutputTokens: 80, explainTokens: 400 } });
 });

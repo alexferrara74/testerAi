@@ -316,12 +316,21 @@ async function loadModels(silent) {
   } catch (e) { manualModel(e.message); if (!silent) toast('❌ ' + e.message); }
 }
 $('c_load').onclick = () => loadModels(false);
+/* ----- minimi: l'AI non parte sotto questi valori, quindi il pannello non li accetta ----- */
+let LIM = null;
+function applyLimits(l) {
+  if (!l) return; LIM = l;
+  const set = (id, min, max, label) => { const el = $(id); if (!el) return; el.min = min; if (max) el.max = max; const lab = el.previousElementSibling; if (lab) lab.dataset.base = lab.dataset.base || lab.textContent.replace(/ \(min.*\)$/, ''); if (lab) lab.textContent = `${lab.dataset.base} (min ${min}${max ? ', max ' + max : ''})`; };
+  set('b_monthlyTokens', l.minAnalysis); set('b_perAnalysisTokens', l.minAnalysis); set('b_maxContextTokens', l.minAnalysis); set('b_explainTokens', l.minExplain); set('b_maxOutputTokens', l.minOutput, l.maxOutput);
+}
+const clampField = (id, key) => { const el = $(id); if (!el || !LIM || el.value === '') return; const v = +el.value, lo = +el.min, hi = el.max ? +el.max : Infinity; const c = Math.min(hi, Math.max(lo, v)); if (c !== v) { el.value = c; toast(`Valore portato al ${v < lo ? 'minimo' : 'massimo'} consentito: ${c}`); } };
+['b_monthlyTokens', 'b_perAnalysisTokens', 'b_maxContextTokens', 'b_explainTokens', 'b_maxOutputTokens'].forEach((id) => { const el = $(id); if (el) el.addEventListener('change', () => clampField(id)); });
 const AIF = ['provider', 'baseUrl', 'model', 'apiKey', 'authHeader', 'authScheme', 'apiVersion', 'timeoutMs'], BF = ['strategy', 'monthlyTokens', 'perAnalysisTokens', 'maxContextTokens', 'explainTokens', 'maxOutputTokens', 'maxCalls', 'maxRounds', 'docTokens'];
 async function loadCfg() {
   quota(); privacy(); const c = await api('/api/config'); manualModel('');
   $('p_offline').checked = c.privacy.offline; $('p_sendDocs').checked = c.privacy.sendDocs; $('p_sendCode').checked = c.privacy.sendCode; $('p_redact').checked = c.privacy.redactSecrets; $('p_http').checked = c.privacy.allowHttp; $('p_proxy').value = c.privacy.proxyUrl || ''; $('p_ca').value = c.privacy.caFile || '';
   AIF.forEach((k) => $('c_' + k).value = c.ai[k] ?? ''); $('c_extraHeaders').value = JSON.stringify(c.ai.extraHeaders || {}); $('c_enabled').checked = c.ai.enabled;
-  BF.forEach((k) => $('b_' + k).value = c.budget[k]); $('b_cache').checked = c.budget.cache;
+  BF.forEach((k) => $('b_' + k).value = c.budget[k]); $('b_cache').checked = c.budget.cache; applyLimits(c.limits);
   providerUi(); if (c.ai.enabled && (c.ai.apiKey || c.ai.provider === 'ollama')) loadModels(true);
   $('a_maxCommits').value = c.analysis.maxCommits; $('a_wt').checked = c.analysis.includeWorktree; $('a_impOn').checked = c.analysis.impact.enabled; $('a_impCallees').checked = c.analysis.impact.callees; $('a_impDepth').value = c.analysis.impact.maxDepth; $('a_maxReview').value = c.analysis.maxReviewItems; $('a_cveOn').checked = c.analysis.cve.enabled; $('a_osvUrl').value = c.analysis.cve.osvUrl; $('a_cacheHours').value = c.analysis.cve.cacheHours;
 }
@@ -329,8 +338,8 @@ $('save').onclick = async () => {
   try {
     const ai = { enabled: $('c_enabled').checked, extraHeaders: $('c_extraHeaders').value || '{}' }; AIF.forEach((k) => ai[k] = $('c_' + k).value); ai.model = modelValue(); ai.timeoutMs = +ai.timeoutMs || 60000;
     const budget = { cache: $('b_cache').checked }; BF.forEach((k) => budget[k] = k === 'strategy' ? $('b_strategy').value : +$('b_' + k).value);
-    await post('/api/config', { ai, budget, privacy: { offline: $('p_offline').checked, sendDocs: $('p_sendDocs').checked, sendCode: $('p_sendCode').checked, redactSecrets: $('p_redact').checked, allowHttp: $('p_http').checked, proxyUrl: $('p_proxy').value, caFile: $('p_ca').value }, analysis: { includeWorktree: $('a_wt').checked, impact: { enabled: $('a_impOn').checked, callees: $('a_impCallees').checked, maxDepth: +$('a_impDepth').value }, maxCommits: +$('a_maxCommits').value, maxReviewItems: +$('a_maxReview').value, cve: { enabled: $('a_cveOn').checked, osvUrl: $('a_osvUrl').value, cacheHours: +$('a_cacheHours').value } } }, 'PUT');
-    $('cmsg').textContent = 'Valori incoerenti riportati nei limiti: mese ≥ analisi ≥ chiamata'; toast('✔ Configurazione salvata'); loadCfg(); privacy();
+    const saved = await post('/api/config', { ai, budget, privacy: { offline: $('p_offline').checked, sendDocs: $('p_sendDocs').checked, sendCode: $('p_sendCode').checked, redactSecrets: $('p_redact').checked, allowHttp: $('p_http').checked, proxyUrl: $('p_proxy').value, caFile: $('p_ca').value }, analysis: { includeWorktree: $('a_wt').checked, impact: { enabled: $('a_impOn').checked, callees: $('a_impCallees').checked, maxDepth: +$('a_impDepth').value }, maxCommits: +$('a_maxCommits').value, maxReviewItems: +$('a_maxReview').value, cve: { enabled: $('a_cveOn').checked, osvUrl: $('a_osvUrl').value, cacheHours: +$('a_cacheHours').value } } }, 'PUT');
+    $('cmsg').textContent = saved.adjusted?.length ? 'Valori corretti: ' + saved.adjusted.join(' · ') : ''; toast(saved.adjusted?.length ? '⚠ Alcuni valori sono stati portati nei limiti consentiti' : '✔ Configurazione salvata'); loadCfg(); privacy();
   } catch (e) { toast('❌ ' + e.message); }
 };
 $('test').onclick = async () => {
