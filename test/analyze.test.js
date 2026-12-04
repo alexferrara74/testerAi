@@ -466,10 +466,16 @@ test('errori e warning su sola base commit: sintassi, logica, divieti del docume
   assert.ok(estimate(seen[0]) <= 600 && ex.spent <= 500);
   assert.equal(saveExplain(rep.id, tot.key, ex).aiExplain.risk.length > 0, true);
   // limiti "per analisi"/"per chiamata" bassi NON bloccano la spiegazione: conta solo il residuo mensile
-  saveConfig({ budget: { perAnalysisTokens: 100, maxContextTokens: 200 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 17, calls: 1, log: [] }));
+  saveConfig({ budget: { perAnalysisTokens: 100, maxContextTokens: 200, explainTokens: 400 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 17, calls: 1, log: [] }));
   const ex2 = await explainChange(loadConfig(), tot, { brief: '', rules: [] }); assert.match(ex2.does, /Restituisce 0/);
   fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1900, calls: 1, log: [] }));
   await assert.rejects(explainChange(loadConfig(), tot, { brief: '', rules: [] }), /Quota mensile quasi esaurita: restano 100/);
+  // il limite per spiegazione e' configurabile: troppo basso -> messaggio che indica dove cambiarlo; alzato -> funziona
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}'); saveConfig({ budget: { explainTokens: 150 } });
+  assert.equal(loadConfig().budget.explainTokens, 150);
+  await assert.rejects(explainChange(loadConfig(), tot, { brief: '', rules: [] }), /limite per spiegazione \(150 token\) è troppo basso/);
+  saveConfig({ budget: { explainTokens: 600 } }); seen.length = 0;
+  const ex3 = await explainChange(loadConfig(), tot, { brief: '', rules: [] }); assert.ok(ex3.spent <= 600 && estimate(seen[0]) <= 600 - 110 - 8);
   srv.close(); saveConfig({ ai: { enabled: false } });
 });
 

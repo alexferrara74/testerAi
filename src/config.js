@@ -27,6 +27,7 @@ export const DEFAULTS = {
     monthlyTokens: 2000,         // TETTO MENSILE aziendale totale (input+output, tutte le analisi)
     perAnalysisTokens: 500,      // quota massima spendibile da una singola analisi (poche centinaia)
     maxContextTokens: 600,       // dimensione massima di una singola chiamata
+    explainTokens: 400,          // tetto per UNA spiegazione AI richiesta dall'utente (input+output), entro la quota mensile
     maxOutputTokens: 80,         // risposta minima: solo le modifiche NON ok
     maxCalls: 2,                 // chiamate AI max per analisi (1 + un eventuale approfondimento)
     maxRounds: 1,                // approfondimenti richiesti dal modello (su una modifica gia' inviata)
@@ -90,6 +91,7 @@ export function saveConfig(patch) {
   b.perAnalysisTokens = num(b.perAnalysisTokens, 50, b.monthlyTokens, 500);
   b.maxContextTokens = num(b.maxContextTokens, 150, b.perAnalysisTokens, 600);
   b.maxOutputTokens = num(b.maxOutputTokens, 10, Math.floor(b.maxContextTokens / 2), 80);
+  b.explainTokens = num(b.explainTokens, 100, b.monthlyTokens, 400);
   b.maxCalls = num(b.maxCalls, 1, 50, 2);
   b.maxRounds = num(b.maxRounds, 0, 3, 1);
   b.docTokens = num(b.docTokens, 0, Math.floor(b.maxContextTokens / 2), 200);

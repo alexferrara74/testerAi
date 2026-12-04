@@ -281,15 +281,15 @@ function parseExplain(text) {
   try { const j = JSON.parse(m[0]); return { does: String(j.does || '').slice(0, 300), delta: String(j.delta || '').slice(0, 300), risk: String(j.risk || '').slice(0, 200) }; } catch { return e; }
 }
 export async function explainChange(cfg, it, { brief = '', rules = [] } = {}) {
-  // Azione a richiesta, separata dall'analisi: NON usa il tetto "per analisi" ma solo la quota MENSILE residua.
-  // Per chiamata si usa al piu' maxContextTokens (almeno ~450, il minimo utile) entro il residuo del mese.
+  // Azione a richiesta, separata dall'analisi: NON usa il tetto "per analisi". Limite = budget.explainTokens
+  // (configurabile dal pannello) entro la quota MENSILE residua.
   const monthly = remaining(cfg.budget.monthlyTokens);
-  const cap = Math.min(Math.max(cfg.budget.maxContextTokens, 450), monthly);
+  const cap = Math.min(cfg.budget.explainTokens, monthly);
   const ecfg = { ...cfg, budget: { ...cfg.budget, perAnalysisTokens: cap, maxContextTokens: cap, maxCalls: 1 } };
-  const usage = newUsage(ecfg); const budget = ecfg.budget; const out = Math.min(Math.max(cfg.budget.maxOutputTokens, 110), Math.floor(cap / 2));
+  const usage = newUsage(ecfg); const out = Math.min(Math.max(cfg.budget.maxOutputTokens, 110), Math.floor(cap / 2));
   const ask = makeAsk(ecfg, usage, SYSTEM_E, parseExplain, out);
   const room = cap - out - estimate(SYSTEM_E) - 8;
-  if (room < 90) throw new Error(`Quota mensile quasi esaurita: restano ${monthly} token e la spiegazione ne richiede circa 300.`);
+  if (room < 90) throw new Error(monthly < cfg.budget.explainTokens ? `Quota mensile quasi esaurita: restano ${monthly} token (limite per spiegazione: ${cfg.budget.explainTokens}).` : `Il limite per spiegazione (${cfg.budget.explainTokens} token) è troppo basso: aumentalo in Configurazione → Quote token (consigliato ≥ 300).`);
   const chg = { id: 'X', where: it.fn || it.file, tags: it.tags.map((t) => t.id), route: '', idents: wordsOf(it.lines.map((l) => l.t).join(' ') + ' ' + (it.fn || '')) };
   const picked = cfg.privacy.sendDocs !== false ? pickRules(rules.map((r) => ({ ...r, kw: r.kw || [] })), [chg], Math.floor(room * 0.3)) : [];
   const parts = [`FN ${it.kind === 'new' || it.kind === 'new-file' ? 'NEW' : it.kind === 'removed' ? 'DELETED' : 'MODIFIED'} ${it.fn || it.file} @${String(it.file).split('/').pop()}`];

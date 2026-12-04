@@ -316,7 +316,7 @@ async function loadModels(silent) {
   } catch (e) { manualModel(e.message); if (!silent) toast('❌ ' + e.message); }
 }
 $('c_load').onclick = () => loadModels(false);
-const AIF = ['provider', 'baseUrl', 'model', 'apiKey', 'authHeader', 'authScheme', 'apiVersion', 'timeoutMs'], BF = ['strategy', 'monthlyTokens', 'perAnalysisTokens', 'maxContextTokens', 'maxOutputTokens', 'maxCalls', 'maxRounds', 'docTokens'];
+const AIF = ['provider', 'baseUrl', 'model', 'apiKey', 'authHeader', 'authScheme', 'apiVersion', 'timeoutMs'], BF = ['strategy', 'monthlyTokens', 'perAnalysisTokens', 'maxContextTokens', 'explainTokens', 'maxOutputTokens', 'maxCalls', 'maxRounds', 'docTokens'];
 async function loadCfg() {
   quota(); privacy(); const c = await api('/api/config'); manualModel('');
   $('p_offline').checked = c.privacy.offline; $('p_sendDocs').checked = c.privacy.sendDocs; $('p_sendCode').checked = c.privacy.sendCode; $('p_redact').checked = c.privacy.redactSecrets; $('p_http').checked = c.privacy.allowHttp; $('p_proxy').value = c.privacy.proxyUrl || ''; $('p_ca').value = c.privacy.caFile || '';
