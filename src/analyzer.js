@@ -24,6 +24,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   let detected = null;
   if (!base) { detected = await G.detectBase(repo, branch); if (!detected) throw new Error('Impossibile dedurre il branch base: specificalo'); base = detected.base; }
   G.safeRef(base);
+  // La baseline (branch, tag o commit) la sceglie l'utente. Si analizzano SOLO i commit del branch dopo il punto di stacco da essa.
   const mb = await G.mergeBase(repo, base, branch);
   onProgress('collect', 'rispetto a ' + base);
 
@@ -116,7 +117,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
   /* --- revisione riga per riga: ogni hunk di ogni commit diventa una voce da decidere (0 token) --- */
   onProgress('review');
   const store = loadStore(repo, branch);
-  const review = buildReview({ commits, perCommit: perCommit.byHash, finalDiff: diff, store, ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxReviewItems });
+  const review = await buildReview({ repo, commits, perCommit: perCommit.byHash, finalDiff: diff, store, ignored: (p) => ignored(cfg, p), max: cfg.analysis.maxReviewItems });
   saveStore(repo, branch, store);
   for (const it of review.items) {
     if (it.state === 'superseded') continue;

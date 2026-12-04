@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA } from './config.js';
 import * as R from './rules.js';
+import * as G from './git.js';
+import { enclosing, defAt, bodyRange, endpointInLine } from './impact.js';
 
 /* ====================================================================================
  * Revisione modifiche: ogni hunk di ogni commit diventa una voce di checklist.
@@ -93,63 +95,113 @@ const storeFile = (repo, branch) => path.join(DATA, 'review', crypto.createHash(
 export const loadStore = (repo, branch) => { try { return JSON.parse(fs.readFileSync(storeFile(repo, branch), 'utf8')); } catch { return {}; } };
 export const saveStore = (repo, branch, s) => { fs.mkdirSync(path.join(DATA, 'review'), { recursive: true }); fs.writeFileSync(storeFile(repo, branch), JSON.stringify(s)); };
 
+const EFFECT = {
+  'logic-cond': 'Aggiunge una diramazione: il comportamento ora dipende da una condizione.', 'logic-loop': 'Introduce o modifica un ciclo: il codice viene ripetuto su più elementi.', 'logic-async': 'Rende il flusso asincrono o concorrente: l\'ordine di esecuzione può cambiare.',
+  'logic-err': 'Gestisce o solleva errori: cambia cosa succede quando qualcosa fallisce.', 'logic-io': 'Comunica con l\'esterno (rete, file o processi).', 'logic-db': 'Legge o scrive dati (query / persistenza).', 'logic-sec': 'Tocca autenticazione, autorizzazione o dati sensibili.',
+  'logic-input': 'Usa input proveniente dall\'esterno.', 'logic-cfg': 'Imposta una soglia, un limite o una configurazione.', 'logic-env': 'Legge una variabile d\'ambiente.', 'logic-fn': 'Definisce una nuova funzione o ne cambia la firma.',
+  'reg-guard': 'Toglie un controllo: ciò che prima veniva fermato ora prosegue.', 'reg-err': 'Toglie la gestione di un errore: un fallimento ora può propagarsi.', 'reg-auth': 'Toglie un controllo di accesso: possibile accesso non autorizzato.',
+  'reg-res': 'Non rilascia più una risorsa: possibili leak.', 'reg-await': 'Non attende più il risultato: ordine ed esito possono cambiare.', 'reg-test': 'Riduce le verifiche automatiche: meno protezione dalle regressioni.', 'reg-skip': 'Disabilita altri test.',
+  'reg-del': 'Elimina codice che esisteva.', 'reg-op': 'Cambia la condizione: i casi limite si comportano in modo diverso.', 'reg-const': 'Cambia un valore o una soglia: cambia il comportamento ai limiti.', 'reg-lit': 'Cambia una stringa o una chiave: chi la usa altrove potrebbe non trovarla più.',
+  'reg-fn-removed': 'Elimina una funzione: chi la chiamava smette di funzionare.', 'reg-filedel': 'Elimina un file intero.', 'reg-testdel': 'Elimina un test.',
+};
+const sum = (t, n = 80) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+/** Spiegazione in italiano, senza AI: cosa c'era prima, cosa fa ora, quale effetto ha. */
+export function describeChange(u) {
+  const rem = u.lines.filter((l) => l.k === '-').map((l) => l.t).filter((t) => !isComment(t)); const add = u.lines.filter((l) => l.k === '+').map((l) => l.t).filter((t) => !isComment(t));
+  const eff = u.tags.filter((t) => t.sev !== 'none' && EFFECT[t.id]).sort((a, b) => (SEVW[b.sev] || 0) - (SEVW[a.sev] || 0)).slice(0, 3).map((t) => EFFECT[t.id]);
+  const name = u.fn ? `«${u.fn}»` : u.file;
+  let head;
+  if (u.kind === 'new-file') head = `File nuovo${u.defs?.length ? `: definisce ${u.defs.slice(0, 5).join(', ')}` : ''}.`;
+  else if (u.kind === 'removed-file') head = 'File eliminato.';
+  else if (u.kind === 'new') head = `Nuova funzione ${name}${add[0] ? `: ${sum(add[0], 70)}` : ''}.`;
+  else if (u.kind === 'removed') head = `La funzione ${name} esisteva e viene eliminata (${rem.length} righe).`;
+  else if (u.kind === 'module') head = 'Modifica a livello di modulo (codice eseguito all\'import o all\'avvio).';
+  else head = `${name} esisteva già e viene modificata.${rem.length ? ` Prima: ${sum(rem[0])}${rem.length > 1 ? ` (+${rem.length - 1} righe)` : ''}.` : ' Prima: nessuna riga equivalente.'} ${add.length ? `Ora: ${sum(add[0])}${add.length > 1 ? ` (+${add.length - 1} righe)` : ''}.` : 'Ora: queste righe non ci sono più.'}`;
+  return [head, ...eff].join(' ');
+}
+
+
 const finalRemovedMap = (diff) => { const m = new Map(); for (const [f, d] of diff) m.set(f, new Set(d.hunks.flatMap((h) => h.removed.map((a) => norm(a.t))).filter((x) => x.length > 2))); return m; };
 const finalAddedMap = (diff) => { const m = new Map(); for (const [f, d] of diff) m.set(f, new Set(d.hunks.flatMap((h) => h.added.map((a) => norm(a.t))).filter((x) => x.length > 2))); return m; };
+const defNames = (lines) => new Set(lines.map((l) => defAt(l)?.name).filter(Boolean));
+const cap140 = (arr) => arr.map((l) => l.replace(/\s+$/, '').slice(0, 140));
 
 /**
- * commits: commit[] cronologici; perCommit: Map hash -> {diff, files, findings}; finalDiff: diff complessivo.
+ * REVISIONE BASATA SOLO SUI COMMIT del branch: per ogni commit, ogni funzione/file toccato diventa UNA voce con
+ * lo stato PRIMA (il commit genitore), lo stato DOPO (il commit), se il codice esisteva gia' (modifica = rischio
+ * regressione) o e' nuovo (rischio errori), una spiegazione e i tag di logica/regressione. Nessun codice fuori dai commit.
+ * Le decisioni (consapevole / da fixare) sono salvate per contenuto.
  */
-export function buildReview({ commits, perCommit, finalDiff, store, ignored, max = 500 }) {
+export async function buildReview({ repo, commits, perCommit, finalDiff, store, ignored, max = 500 }) {
   const finals = finalAddedMap(finalDiff), finalsRem = finalRemovedMap(finalDiff);
-  let n = 0; const items = [];
+  let n = 0; const items = []; const rcache = new Map();
+  const read = async (ref, f) => { const k = ref + '|' + f; if (!rcache.has(k)) rcache.set(k, (await G.readFileAt(repo, ref, f)).split('\n')); return rcache.get(k); };
   const push = (it) => items.push({ id: 'R' + ++n, ...it });
+  const hash = (...p) => crypto.createHash('sha1').update(p.join('\u0001')).digest('hex').slice(0, 14);
   for (const c of commits) {
     const a = perCommit.get(c.hash); if (!a || c.merge) continue;
+    const beforeRef = c.hash === G.WT ? 'HEAD' : `${c.hash}^`, afterRef = c.hash === G.WT ? G.WT : c.hash;
     const seen = new Set();
     for (const f of a.files) {
       if (ignored(f.path)) continue;
       const d = a.diff.get(f.path);
-      if (!d || !d.hunks.length) { // file eliminato / rinominato / binario: nessun hunk
+      if (!d || !d.hunks.length) { // file eliminato / rinominato / binario
         const tags = [];
         if (f.status === 'D') tags.push(R.isTestPath(f.path) ? T('reg-testdel', 'Test eliminato', 'high', 'Un test in meno: la funzionalità resta coperta altrove?') : T('reg-filedel', 'File eliminato', R.isSourcePath(f.path) ? 'medium' : 'low', 'Verifica che nessun import o configurazione lo referenzi ancora.'));
         else if (f.status === 'R') tags.push(T('trivial', 'File rinominato/spostato', 'none', ''));
         else if (R.isSensitiveFile(f.path)) tags.push(T('sec-file', 'File sensibile', 'critical', 'Non deve stare nel repository.'));
         else tags.push(T('trivial', 'File binario / senza modifiche di contenuto', 'none', ''));
-        const key = crypto.createHash('sha1').update('file:' + f.status + ':' + f.path).digest('hex').slice(0, 14);
-        if (seen.has(key)) continue; seen.add(key);
-        push({ key, commit: c.short, file: f.path, oldPath: f.oldPath, fileStatus: f.status, newStart: 0, lines: [], extra: 0, tags, trivial: tags[0].id === 'trivial', superseded: false });
-        continue;
+        const key = hash('file', f.status, f.path); if (seen.has(key)) continue; seen.add(key);
+        const u = { key, commit: c.short, file: f.path, oldPath: f.oldPath, fileStatus: f.status, kind: f.status === 'D' ? 'removed-file' : 'file', fn: '', newStart: 0, lines: [], extra: 0, before: [], after: [], tags, trivial: tags[0].id === 'trivial', superseded: false };
+        u.explain = describeChange(u); push(u); continue;
       }
+      const src = R.langOf(f.path) !== 'other';
+      const after = src && f.status !== 'D' ? await read(afterRef, f.path) : [];
+      const before = src && f.status !== 'A' ? await read(beforeRef, f.oldPath || f.path) : [];
+      const beforeDefs = defNames(before), afterDefs = defNames(after);
+      const mk = (x) => {
+        const lines = [...x.removed.map((r) => ({ k: '-', n: r.n, t: r.t.slice(0, 220) })), ...x.added.map((r) => ({ k: '+', n: r.n, t: r.t.slice(0, 220) }))];
+        const cl = classify(f.path, { added: x.added, removed: x.removed });
+        const lo = Math.min(...x.ranges.map((r) => r[0])), hi = Math.max(...x.ranges.map((r) => r[1]));
+        const rf = a.findings.filter((y) => y.file === f.path && y.line >= lo && y.line <= hi && y.severity !== 'info');
+        const tags = [...rf.map((y) => ({ id: y.rule, label: y.message, sev: y.severity, hint: 'Segnalazione delle regole statiche: correggi nel codice.', detail: y.code || '', rule: true })), ...cl.tags];
+        const addN = x.added.map((r) => norm(r.t)).filter((q) => q.length > 2), remN = x.removed.map((r) => norm(r.t)).filter((q) => q.length > 2);
+        const set = finals.get(f.path), rset = finalsRem.get(f.path);
+        const superseded = addN.length > 0 ? !(set && addN.some((q) => set.has(q))) : remN.length > 0 && !(rset && remN.some((q) => rset.has(q)));
+        const u = { key: hash(f.path, x.kind, x.fn, remN.join('|'), '--', addN.join('|')), commit: c.short, file: f.path, oldPath: f.oldPath, fileStatus: f.status, kind: x.kind, fn: x.fn || '', defs: x.defs, newStart: x.ranges[0][0], oldStart: x.oldStart, lines: lines.slice(0, 60), extra: Math.max(0, lines.length - 60), before: cap140(x.before || []), after: cap140(x.after || []), tags, trivial: cl.trivial && !rf.length, superseded };
+        u.explain = describeChange(u); return u;
+      };
+      if (f.status === 'A') { const added = d.hunks.flatMap((h) => h.added); const u = mk({ kind: 'new-file', removed: [], added, ranges: [[1, Math.max(1, added.length)]], after: after.slice(0, 40), defs: [...afterDefs].slice(0, 12) }); if (!seen.has(u.key)) { seen.add(u.key); push(u); } continue; }
+      const groups = new Map(); const removedUnits = [];
       for (const h of d.hunks) {
-        const key = itemKey(f.path, h); if (seen.has(key)) continue; seen.add(key);
-        const cl = classify(f.path, h);
-        const lines = [...h.removed.map((x) => ({ k: '-', n: x.n, t: x.t.slice(0, 220) })), ...h.added.map((x) => ({ k: '+', n: x.n, t: x.t.slice(0, 220) }))];
-        const sig = h.added.map((x) => norm(x.t)).filter((x) => x.length > 2);
-        const set = finals.get(f.path);
-        const rsig = h.removed.map((x) => norm(x.t)).filter((x) => x.length > 2), rset = finalsRem.get(f.path);
-        // addizioni ancora presenti? se l'hunk e' solo una rimozione: la riga e' ancora rimossa nel diff complessivo?
-        const superseded = sig.length > 0 ? !(set && sig.some((s) => set.has(s))) : rsig.length > 0 && !(rset && rsig.some((s) => rset.has(s)));
-        // problemi trovati dalle regole statiche su questo hunk
-        const rf = a.findings.filter((x) => x.file === f.path && x.line >= h.newStart && x.line < h.newStart + Math.max(1, h.added.length) && x.severity !== 'info');
-        const tags = [...rf.map((x) => ({ id: x.rule, label: x.message, sev: x.severity, hint: 'Segnalazione delle regole statiche: correggi nel codice.', detail: x.code || '', rule: true })), ...cl.tags];
-        push({ key, commit: c.short, file: f.path, oldPath: f.oldPath, fileStatus: f.status, newStart: h.newStart, oldStart: h.oldStart, lines: lines.slice(0, 60), extra: Math.max(0, lines.length - 60), tags, trivial: cl.trivial && !rf.length, superseded });
+        const remDefs = h.removed.map((r) => defAt(r.t)?.name).filter((nm) => nm && !afterDefs.has(nm));
+        if (src && remDefs.length && !h.added.length) { const nm = remDefs[0]; const di = before.findIndex((l) => defAt(l)?.name === nm); removedUnits.push({ kind: 'removed', fn: nm, removed: h.removed, added: [], ranges: [[h.newStart, h.newStart + 1]], oldStart: h.oldStart, before: di >= 0 ? bodyRange(before, di, 40) : [], after: [] }); continue; }
+        let enc = { type: 'module' };
+        if (src && after.length) { const idx = Math.min(Math.max(0, (h.added[0]?.n ?? h.newStart) - 1), after.length - 1); enc = enclosing(after, idx, f.path); }
+        const key = enc.type === 'fn' ? 'fn:' + enc.name : enc.type === 'endpoint' ? 'ep:' + enc.label : 'module';
+        let g = groups.get(key); if (!g) { g = { enc, hunks: [] }; groups.set(key, g); } g.hunks.push(h);
       }
+      for (const g of groups.values()) {
+        const added = g.hunks.flatMap((h) => h.added), removed = g.hunks.flatMap((h) => h.removed); const ranges = g.hunks.map((h) => [h.newStart, h.newStart + Math.max(1, h.added.length)]);
+        let kind = 'module', fn = '', bef = [], aft = [];
+        if (g.enc.type === 'fn') { fn = g.enc.name; kind = beforeDefs.has(fn) ? 'modified' : 'new'; const bi = before.findIndex((l) => defAt(l)?.name === fn); if (bi >= 0) bef = bodyRange(before, bi, 40); aft = bodyRange(after, g.enc.line - 1, 40); }
+        else if (g.enc.type === 'endpoint') { kind = 'modified'; fn = g.enc.handler || g.enc.label; aft = after.slice(Math.max(0, g.enc.line - 1), g.enc.line + 12); const bi = before.findIndex((l) => endpointInLine(l)?.label === g.enc.label); if (bi >= 0) bef = before.slice(bi, bi + 12); }
+        else if (src) { aft = after.slice(Math.max(0, g.hunks[0].newStart - 3), g.hunks[0].newStart + 12); bef = before.slice(Math.max(0, g.hunks[0].oldStart - 3), g.hunks[0].oldStart + 12); }
+        const u = mk({ kind, fn, removed, added, ranges, oldStart: g.hunks[0].oldStart, before: bef, after: aft });
+        if (!seen.has(u.key)) { seen.add(u.key); push(u); }
+      }
+      for (const r of removedUnits) { const u = mk(r); if (!seen.has(u.key)) { seen.add(u.key); push(u); } }
     }
   }
-  // livello + stato (con decisioni precedenti)
   for (const it of items) {
     const sev = maxSev(it.tags);
     it.level = it.trivial ? 'trivial' : sev >= 4 || it.tags.some((t) => t.rule && sev >= 3) ? 'problem' : 'check';
-    const s = store[it.key];
-    it.state = it.superseded ? 'superseded' : s && (s.state === 'aware' || s.state === 'fix') ? s.state : 'open';
-    if (s?.note) it.note = s.note;
+    const s = store[it.key]; it.state = it.superseded ? 'superseded' : s && (s.state === 'aware' || s.state === 'fix') ? s.state : 'open'; if (s?.note) it.note = s.note;
   }
-  let list = items;
-  let truncated = 0;
+  let list = items, truncated = 0;
   if (items.length > max) { const keep = items.filter((i) => i.level !== 'trivial'); list = [...keep, ...items.filter((i) => i.level === 'trivial')].slice(0, max); truncated = items.length - list.length; list.sort((a, b) => +a.id.slice(1) - +b.id.slice(1)); }
-  // fix verificati: voci marcate "da fixare" che non sono piu' attive
-  const active = new Set(list.filter((i) => i.state !== 'superseded').map((i) => i.key));
-  const resolved = [];
+  const active = new Set(list.filter((i) => i.state !== 'superseded').map((i) => i.key)); const resolved = [];
   for (const [k, v] of Object.entries(store)) if (v.state === 'fix' && !active.has(k)) { resolved.push({ key: k, file: v.file, label: v.label }); store[k] = { ...v, state: 'resolved', at: new Date().toISOString() }; }
   return { items: list, resolved, truncated };
 }

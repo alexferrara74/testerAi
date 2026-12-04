@@ -36,7 +36,7 @@ const fileRoute = (file, name) => {
 
 // funzione che contiene una riga: risale fino a una definizione con indentazione minore
 const METHOD = /^(\s+)(?:public\s+|private\s+|protected\s+|static\s+|async\s+|get\s+|set\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[\w<>\[\]|, ]+)?\s*\{\s*$/;
-function defAt(line) {
+export function defAt(line) {
   const d = R.defOf(line); if (d) return { name: d.name, params: d.params };
   const m = line.match(METHOD); if (m && !KEYWORDS.test(m[2]) && m[2].length >= 2) return { name: m[2], params: '' };
   return null;

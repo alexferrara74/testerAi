@@ -239,6 +239,10 @@ test('impatto: dalla modifica in un punto esistente risale fino all\'endpoint; m
   // modifica locale NON committata + file nuovo non tracciato
   w('api/helper.py', 'def compute(x):\n    if x <= 10:\n        return x\n    return 10\n');
   w('src/new.js', 'export const a = 1;\n');
+  // di default si analizzano SOLO i commit: le modifiche locali non compaiono
+  const repOff = await analyze({ repo: r3, branch: 'feat', base: 'main', useAI: false });
+  assert.ok(!repOff.commits.some((c) => c.short === 'locale') && !repOff.files.some((f) => f.path === 'src/new.js'), 'default: solo commit');
+  saveConfig({ analysis: { includeWorktree: true } });
   const rep = await analyze({ repo: r3, branch: 'feat', base: 'main', useAI: false });
   // 1) modifiche locali viste come pseudo-commit
   assert.ok(rep.commits.some((c) => c.short === 'locale'), 'commit locale');
@@ -259,6 +263,7 @@ test('impatto: dalla modifica in un punto esistente risale fino all\'endpoint; m
   h('checkout', '--', 'api/helper.py'); fs.unlinkSync(path.join(r3, 'src/new.js'));
   const rep2 = await analyze({ repo: r3, branch: 'feat', base: 'main', useAI: false });
   assert.ok(!rep2.commits.some((c) => c.short === 'locale'));
+  saveConfig({ analysis: { includeWorktree: false } });
 });
 
 test('AI sull\'impatto: contesto chiuso (solo funzione, callee, chiamanti, percorso); ask fuori perimetro ignorata', async () => {

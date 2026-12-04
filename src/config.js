@@ -44,7 +44,7 @@ export const DEFAULTS = {
   },
   analysis: {
     maxFilesDetail: 300,
-    includeWorktree: true,       // analizza anche le modifiche locali non committate (solo sul branch attivo)
+    includeWorktree: false,      // false = SOLO i commit del branch (default). true = include anche le modifiche locali non committate
     impact: { enabled: true, maxDepth: 6, maxNodes: 150, maxItems: 80 }, // risalita chiamanti -> endpoint (0 token)
     maxCommits: 100,
     maxReviewItems: 500,

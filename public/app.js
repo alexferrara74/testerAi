@@ -52,12 +52,13 @@ async function loadBranches() {
     const d = await api('/api/branches?path=' + encodeURIComponent($('path').value));
     const opts = d.branches.map((b) => `<option>${esc(b.name)}</option>`).join('');
     $('branch').innerHTML = opts; $('branch').value = d.current; $('base').innerHTML = opts;
-    if (d.suggestedBase) { $('base').value = d.suggestedBase; $('baseHint').textContent = '✨ base dedotta automaticamente'; }
+    if (d.suggestedBase) { $('base').value = d.suggestedBase; $('baseHint').textContent = '✨ suggerita: la scegli tu'; }
     flow(); ls.set('recent', [$('path').value, ...ls.get('recent', []).filter((x) => x !== $('path').value)].slice(0, 4)); recents();
   } catch (e) { $('baseHint').textContent = e.message; }
 }
-$('branch').onchange = async () => { flow(); try { const d = await api(`/api/branches?path=${encodeURIComponent($('path').value)}&branch=${encodeURIComponent($('branch').value)}`); if (d.suggestedBase) { $('base').value = d.suggestedBase; $('baseHint').textContent = '✨ base dedotta automaticamente'; flow(); } } catch {} };
+$('branch').onchange = async () => { flow(); try { const d = await api(`/api/branches?path=${encodeURIComponent($('path').value)}&branch=${encodeURIComponent($('branch').value)}`); if (d.suggestedBase) { $('base').value = d.suggestedBase; $('baseHint').textContent = '✨ suggerita: la scegli tu'; flow(); } } catch {} };
 $('base').onchange = () => { $('baseHint').textContent = ''; flow(); };
+$('baseRef').oninput = () => { $('fBase').textContent = $('baseRef').value.trim() || $('base').value || 'baseline'; };
 
 /* ---------- documenti (drag & drop) ---------- */
 const drop = $('drop'); let docFiles = [];
@@ -87,7 +88,7 @@ $('run').onclick = async () => {
   $('run').disabled = true; maxPh = 0; t0 = Date.now(); drawProg({ phase: 'collect' });
   try {
     const docs = await Promise.all(docFiles.map(readDoc));
-    const { job } = await post('/api/analyze', { path: $('path').value, branch: $('branch').value, base: $('base').value, docs, note: $('docsText').value, useAI: $('useAI').checked });
+    const { job } = await post('/api/analyze', { path: $('path').value, branch: $('branch').value, base: $('baseRef').value.trim() || $('base').value, docs, note: $('docsText').value, useAI: $('useAI').checked });
     for (;;) {
       await new Promise((r) => setTimeout(r, 450));
       const j = await api('/api/jobs/' + job); drawProg(j);

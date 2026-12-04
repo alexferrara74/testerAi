@@ -159,7 +159,8 @@ export async function parseDiff(repo, mb, branch) {
 /** Contenuto di un file a un ref (o nel working tree). */
 export async function readFileAt(repo, ref, file) {
   if (ref === WT) { try { const abs = path.resolve(repo, file); if (!abs.startsWith(path.resolve(repo) + path.sep)) return ''; return fs.readFileSync(abs, 'utf8'); } catch { return ''; } }
-  return git(repo, ['show', `${safeRef(ref)}:${file}`], { allowFail: true });
+  const r = /^[0-9a-f]{7,40}\^$/.test(ref) ? ref : safeRef(ref); // '<sha>^' = stato PRIMA del commit
+  return git(repo, ['show', `${r}:${file}`], { allowFail: true });
 }
 
 export async function showLines(repo, ref, file, from, to) {
