@@ -465,5 +465,36 @@ test('errori e warning su sola base commit: sintassi, logica, divieti del docume
   assert.match(ex.does, /Restituisce 0/); assert.match(seen[0], /BEFORE[\s\S]*return a \+ b/); assert.match(seen[0], /AFTER[\s\S]*a = b/); assert.match(seen[0], /R2/);
   assert.ok(estimate(seen[0]) <= 600 && ex.spent <= 500);
   assert.equal(saveExplain(rep.id, tot.key, ex).aiExplain.risk.length > 0, true);
+  // limiti "per analisi"/"per chiamata" bassi NON bloccano la spiegazione: conta solo il residuo mensile
+  saveConfig({ budget: { perAnalysisTokens: 100, maxContextTokens: 200 } }); fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 17, calls: 1, log: [] }));
+  const ex2 = await explainChange(loadConfig(), tot, { brief: '', rules: [] }); assert.match(ex2.does, /Restituisce 0/);
+  fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), JSON.stringify({ month: new Date().toISOString().slice(0, 7), used: 1900, calls: 1, log: [] }));
+  await assert.rejects(explainChange(loadConfig(), tot, { brief: '', rules: [] }), /Quota mensile quasi esaurita: restano 100/);
+  srv.close(); saveConfig({ ai: { enabled: false } });
+});
+
+test('con un prompt l\'AI valuta tutte le modifiche non banali (anche a basso rischio); senza guida solo le rischiose; motivo se non usata; checklist solo problemi', async () => {
+  const r8 = path.join(tmp, 'repo8'); fs.mkdirSync(r8);
+  const h = (...a) => execFileSync('git', a, { cwd: r8, stdio: 'pipe' }).toString();
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(r8, f)), { recursive: true }); fs.writeFileSync(path.join(r8, f), t); };
+  h('init', '-q', '-b', 'main'); h('config', 'user.email', 't@t'); h('config', 'user.name', 't');
+  w('src/user.js', 'export function fullName(u) {\n  return u.first + " " + u.last;\n}\n'); h('add', '.'); h('commit', '-qm', 'base'); h('checkout', '-qb', 'feat');
+  w('src/user.js', 'export function fullName(u) {\n  return u.first + " " + u.last;\n}\nexport function initials(u) {\n  return u.first[0] + u.last[0];\n}\n'); h('add', '.'); h('commit', '-qm', 'add initials');
+  const seen = []; const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => b += c); req.on('end', () => { seen.push(JSON.parse(b).messages[1].content); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: '{"r":[["C1","viol","non richiesto dal prompt"]],"ask":[]}' } }], usage: { prompt_tokens: 90, completion_tokens: 10 } })); }); }).listen(0);
+  const reset = () => fs.writeFileSync(path.join(process.env.TESTERAI_DATA, 'usage.json'), '{}');
+  saveConfig({ ai: { enabled: true, provider: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', apiKey: 'k' }, budget: { strategy: 'guided', cache: false, perAnalysisTokens: 500, maxContextTokens: 600, maxOutputTokens: 80, maxCalls: 2 }, privacy: { sendCode: true, sendDocs: true, offline: false } });
+  reset();
+  const rep = await analyze({ repo: r8, branch: 'feat', base: 'main', useAI: true, note: 'Aggiungere la funzione initials per le iniziali.' });
+  assert.equal(seen.length, 1, 'chiamata AI anche senza rischi evidenti');
+  assert.match(seen[0], /BRIEF Aggiungere la funzione initials/); assert.match(seen[0], /C1\|N\|user\.js:initials/);
+  assert.ok(rep.ai.used && rep.ai.guided.sent === 1);
+  assert.ok(rep.findings.some((f) => f.rule === 'DOC-RULE' || f.rule === 'AI-IMPACT') || rep.review.items.some((i) => i.ai?.v === 'viol'));
+  // senza alcuna guida: le modifiche a basso rischio non vengono inviate e il report dice perche'
+  seen.length = 0; reset();
+  const rep2 = await analyze({ repo: r8, branch: 'feat', base: 'main', useAI: true });
+  assert.equal(seen.length, 0); assert.equal(rep2.ai.used, false); assert.ok(rep2.ai.note && /non è stata chiamata|Nessuna modifica/.test(rep2.ai.note), rep2.ai.note);
+  // la checklist generata contiene anche voci superate, ma il report Markdown elenca solo i problemi
+  assert.ok(rep.checklist.some((c) => c.status === 'pass'));
+  const md = toMarkdown(rep); assert.ok(!/✅/.test(md.split('## Revisione')[0]), 'nessun controllo superato nell\'elenco');
   srv.close(); saveConfig({ ai: { enabled: false } });
 });

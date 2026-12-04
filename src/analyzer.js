@@ -225,7 +225,10 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
     }
     // errori certi e deterministici (sintassi, divieti del documento) non servono all'AI: niente token spesi per confermarli
     const certainOnly = (g) => !g.route && g.tags.length > 0 && g.tags.every((t) => /^(SYNTAX-ERROR|DOC-FORBIDDEN)$/.test(t));
-    const changes = [...groups.values()].filter((g) => (g.priority >= 20 || g.route) && !certainOnly(g)).sort((a, b) => b.priority - a.priority).slice(0, 40);
+    // Con un documento o un prompt ("cosa andava fatto") l'AI valuta TUTTE le modifiche non banali rispetto a quello (conformita');
+    // senza alcuna guida si inviano solo quelle rischiose, per risparmiare token.
+    const hasGuide = !!note.trim() || dist.rules.length > 0;
+    const changes = [...groups.values()].filter((g) => (hasGuide || g.priority >= 20 || g.route) && !certainOnly(g)).sort((a, b) => b.priority - a.priority).slice(0, 40);
     for (const f of findings) if (f.rule.startsWith('REG-') && f.file && !linked.has(f.id) && f.rule !== 'REG-IMPACT' && SEV[f.severity] >= 3) changes.push({ where: `${path.basename(f.file)}:${(f.code || '').slice(0, 30)}`, file: f.file, line: f.line, commit: f.commit, tags: [f.rule.toLowerCase()], itemIds: [], findingIds: [f.id], priority: TW[f.severity], route: '', idents: words(f.message).slice(0, 8) });
     changes.sort((a, b) => b.priority - a.priority); changes.forEach((c, i) => { c.id = 'C' + (i + 1); });
     try {
@@ -240,6 +243,7 @@ export async function analyze({ repo, branch, base, docs = [], note = '', useAI 
         if (verdict === 'viol') add({ source: 'ai', rule: 'DOC-RULE', category: 'regression', severity: 'high', file: c.file, line: c.line, commit: c.commit, message: `Possibile violazione del documento (${c.rules.join(', ') || 'regole'}): ${rtexts[0]?.text || ''}${v?.why ? ' — ' + v.why : ''}`.slice(0, 400), ai: 'confermato' });
         else if (verdict === 'risk' && !c.findingIds.length) add({ source: 'ai', rule: 'AI-IMPACT', category: 'regression', severity: 'medium', file: c.file, line: c.line, commit: c.commit, message: `Rischio segnalato dall'AI su «${c.where}»: ${v?.why || ''}`, ai: 'confermato' });
       }
+      if (!gr.sent.size && !usage.cached) aiInfo.note = gr.errors.at(-1) || 'Nessuna modifica da valutare';
       Object.assign(aiInfo, { used: gr.sent.size > 0 || usage.cached > 0, ...usage, skipped: gr.skipped, errors: aiInfo.errors, guided: { rulesTotal: dist.rules.length, rulesUsed: gr.rulesUsed.map((r) => ({ id: r.id, text: r.text })), brief: !!note.trim(), changes: changes.length, sent: gr.sent.size, rounds: gr.rounds } });
     } catch (e) { aiInfo.errors.push(e.message); }
   } else if (aiReady) {
@@ -378,7 +382,10 @@ export function toMarkdown(r) {
   L.push(`# Report analisi: ${r.branch} ← ${r.base}`, '', `- Repo: \`${r.repo}\``, `- Data: ${r.createdAt}`, `- Merge-base: \`${r.mergeBase.slice(0, 10)}\`${r.baseDetected ? ' (base dedotto automaticamente)' : ''}`,
     `- Commit: ${r.summary.commits} · File: ${r.summary.files} · +${r.summary.added}/-${r.summary.deleted}`, `- Segnalazioni: ${r.summary.findings} ${JSON.stringify(r.summary.bySeverity)}`,
     `- AI: ${r.ai.used ? `${r.ai.calls} chiamate (${r.ai.cached} da cache), ${r.ai.spent} token spesi (quota mensile ${r.ai.monthlyUsedBefore + r.ai.spent}/${r.ai.monthlyLimit}), non inviati ${r.ai.skipped}` : r.ai.note}`, '', '## Checklist');
-  for (const c of r.checklist) L.push(`- [${c.checked ? 'x' : ' '}] ${{ pass: '✅', warn: '⚠️', fail: '❌', manual: '👁️' }[c.status]} **${c.title}** — ${c.detail}`);
+  const probs = r.checklist.filter((c) => c.status === 'fail' || c.status === 'warn'); // solo i problemi
+  if (!probs.length) L.push('Nessun problema: tutti i controlli sono superati.');
+  for (const c of probs) L.push(`- [${c.checked ? 'x' : ' '}] ${{ warn: '⚠️', fail: '❌' }[c.status]} **${c.title}** — ${c.detail}`);
+  if (r.checklist.length > probs.length) L.push('', `_${r.checklist.length - probs.length} controlli superati non elencati._`);
   if (r.impact?.endpoints?.length) {
     L.push('', '## Impatto sugli endpoint', '');
     for (const e of r.impact.endpoints) L.push(`- **${e.risk.toUpperCase()}** ${e.label} (\`${e.file}:${e.line}\`) ← ${e.chains.map((c) => c.join(' → ')).join(' | ')}`);

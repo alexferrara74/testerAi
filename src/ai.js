@@ -230,7 +230,7 @@ export async function listModels(ai) {
  * con percorso fino all'endpoint). L'AI elenca solo cio' che NON e' ok. Un solo follow-up opzionale su UNA modifica
  * gia' inviata (contesto chiuso: pacchetto della funzione). Nulla fuori da questo perimetro.
  * ============================================================================ */
-const SYSTEM_G = 'Review code CHANGES (id|kind N=new code M=existing code modified D=deleted|where|tags|path=>endpoint|rules|delta -before +after) against BRIEF and RULES (ids Rn). N: look for bugs and errors; M: look for regressions versus the before. JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
+const SYSTEM_G = 'Review code CHANGES (id|kind N=new code M=existing code modified D=deleted|where|tags|path=>endpoint|rules|delta -before +after) against BRIEF and RULES (ids Rn). BRIEF = what the work should achieve: flag changes that contradict it or are unrelated to it (viol). N: look for bugs and errors; M: look for regressions versus the before. JSON only, list ONLY non-ok changes: {"r":[[id,"risk|viol|unsure","max 12 words IT, cite Rn"]],"ask":[one id whose code you need]}. Unlisted = ok.';
 function parseGuided(text) {
   const m = text.match(/\{[\s\S]*\}/); const e = { r: [], ask: [] }; if (!m) return e;
   try {
@@ -256,7 +256,7 @@ export async function guidedReview(cfg, { rules, brief }, changes, usage, ctx) {
     let l = changeLine(c, true, !metaOnly), t = estimate(l) + 1; if (used + t > r0) { l = changeLine(c, true, false); t = estimate(l) + 1; c.delta = ''; }
     if (used + t > r0) continue; lines.push(l); res.sent.add(c.id); used += t; }
   res.skipped = changes.length - res.sent.size; res.rulesUsed = picked.filter((r) => changes.some((c) => res.sent.has(c.id) && c.rules.includes(r.id)));
-  if (!lines.length) { res.errors.push('Nessuna modifica entra nel budget'); return res; }
+  if (!lines.length) { res.errors.push(changes.length ? 'Nessuna modifica entra nel budget di token' : 'Nessuna modifica non banale da valutare: l\'AI non è stata chiamata'); return res; }
   try {
     let p = await ask(head + 'CHANGES\n' + lines.join('\n'), 'guided');
     if (!p) { res.errors.push('Quota o limite chiamate raggiunto prima della chiamata'); res.sent.clear(); res.skipped = changes.length; return res; }
@@ -281,10 +281,15 @@ function parseExplain(text) {
   try { const j = JSON.parse(m[0]); return { does: String(j.does || '').slice(0, 300), delta: String(j.delta || '').slice(0, 300), risk: String(j.risk || '').slice(0, 200) }; } catch { return e; }
 }
 export async function explainChange(cfg, it, { brief = '', rules = [] } = {}) {
-  const usage = newUsage(cfg); const budget = cfg.budget; const out = Math.min(Math.max(budget.maxOutputTokens, 110), Math.floor(budget.maxContextTokens / 2));
-  const ask = makeAsk(cfg, usage, SYSTEM_E, parseExplain, out);
-  const room = Math.min(budget.maxContextTokens, leftTokens(cfg, usage)) - out - estimate(SYSTEM_E) - 8;
-  if (room < 90) throw new Error(`Quota token troppo bassa per la spiegazione (residuo mese: ${remaining(budget.monthlyTokens)})`);
+  // Azione a richiesta, separata dall'analisi: NON usa il tetto "per analisi" ma solo la quota MENSILE residua.
+  // Per chiamata si usa al piu' maxContextTokens (almeno ~450, il minimo utile) entro il residuo del mese.
+  const monthly = remaining(cfg.budget.monthlyTokens);
+  const cap = Math.min(Math.max(cfg.budget.maxContextTokens, 450), monthly);
+  const ecfg = { ...cfg, budget: { ...cfg.budget, perAnalysisTokens: cap, maxContextTokens: cap, maxCalls: 1 } };
+  const usage = newUsage(ecfg); const budget = ecfg.budget; const out = Math.min(Math.max(cfg.budget.maxOutputTokens, 110), Math.floor(cap / 2));
+  const ask = makeAsk(ecfg, usage, SYSTEM_E, parseExplain, out);
+  const room = cap - out - estimate(SYSTEM_E) - 8;
+  if (room < 90) throw new Error(`Quota mensile quasi esaurita: restano ${monthly} token e la spiegazione ne richiede circa 300.`);
   const chg = { id: 'X', where: it.fn || it.file, tags: it.tags.map((t) => t.id), route: '', idents: wordsOf(it.lines.map((l) => l.t).join(' ') + ' ' + (it.fn || '')) };
   const picked = cfg.privacy.sendDocs !== false ? pickRules(rules.map((r) => ({ ...r, kw: r.kw || [] })), [chg], Math.floor(room * 0.3)) : [];
   const parts = [`FN ${it.kind === 'new' || it.kind === 'new-file' ? 'NEW' : it.kind === 'removed' ? 'DELETED' : 'MODIFIED'} ${it.fn || it.file} @${String(it.file).split('/').pop()}`];
